@@ -1,8 +1,9 @@
 # Changelog
 
-## 1.0.0-rc.7 — 2026-07-25
+## 1.0.0 — 2026-07-25
 
-Release-hardening candidate for the stable 1.0 contract.
+First stable release. The public API and wire contract are now frozen for the
+1.x series.
 
 ### Changed
 - **The public API is frozen and machine-checked.** Public functions now have
