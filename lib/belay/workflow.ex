@@ -21,9 +21,20 @@ defmodule Belay.Workflow do
 
   defstruct id: nil, entries: [], names: MapSet.new(), ignore: []
 
-  @type t :: %__MODULE__{}
+  @type t :: %__MODULE__{
+          id: String.t(),
+          entries: [map()],
+          names: MapSet.t(String.t()),
+          ignore: [String.t()]
+        }
+  @type status :: %{
+          total: non_neg_integer(),
+          state_counts: %{optional(String.t()) => non_neg_integer()},
+          done?: boolean()
+        }
 
   @doc "Create a workflow. Options: `:workflow_id`, `:ignore` ([:failed | :cancelled])."
+  @spec new(keyword()) :: t()
   def new(opts \\ []) do
     %__MODULE__{
       id: Keyword.get(opts, :workflow_id, random_id()),
@@ -32,6 +43,7 @@ defmodule Belay.Workflow do
   end
 
   @doc "Add a named job. `deps` must reference previously added names."
+  @spec add(t(), String.t() | atom(), Belay.buildable(), keyword()) :: t()
   def add(%__MODULE__{} = workflow, name, {Belay.Worker, worker, input, opts}, wf_opts \\ []) do
     name = to_string(name)
     deps = wf_opts |> Keyword.get(:deps, []) |> Enum.map(&to_string/1)
@@ -54,6 +66,7 @@ defmodule Belay.Workflow do
   end
 
   @doc "Insert all workflow jobs atomically. Returns `{:ok, %{name => job}}`."
+  @spec insert(t(), Belay.instance()) :: {:ok, %{String.t() => Belay.Job.t()}}
   def insert(%__MODULE__{} = workflow, name) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -86,6 +99,7 @@ defmodule Belay.Workflow do
   end
 
   @doc "All jobs in a workflow."
+  @spec jobs(Belay.instance(), String.t()) :: [Belay.Job.t()]
   def jobs(name, workflow_id) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -96,6 +110,7 @@ defmodule Belay.Workflow do
   end
 
   @doc "Status summary: `%{total:, state_counts:, done?:}`."
+  @spec status(Belay.instance(), String.t()) :: status()
   def status(name, workflow_id) do
     jobs = jobs(name, workflow_id)
     counts = Enum.frequencies_by(jobs, & &1.state)

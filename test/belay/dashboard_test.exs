@@ -101,6 +101,7 @@ defmodule Belay.DashboardTest do
     assert detail["state"] == "succeeded"
     assert length(detail["events"]) == 3
     assert detail["result"] =~ ":emitted"
+    assert {404, _body} = get!(base <> "/api/jobs/999999?token=s3cret")
 
     wf_id = wf_jobs["a"].workflow_id
 

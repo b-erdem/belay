@@ -49,4 +49,39 @@ defmodule Belay.AdaptiveLimitTest do
     # Idle polls decay back toward the floor.
     assert_receive {:scaled, from, to} when to < from, 3_000
   end
+
+  test "producer emits claim spans with queue demand and claimed count" do
+    handler_id = "claim-span-test-#{System.unique_integer([:positive])}"
+    parent = self()
+
+    :ok =
+      :telemetry.attach_many(
+        handler_id,
+        [
+          [:belay, :queue, :claim, :start],
+          [:belay, :queue, :claim, :stop]
+        ],
+        fn event, measurements, metadata, _config ->
+          send(parent, {event, measurements, metadata})
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    %{name: name} =
+      start_belay!(sim_clock: false, queues: [default: 1], poll_interval: 100)
+
+    {:ok, _job} = Belay.insert(name, Belay.Test.Echo.new(%{"value" => "claimed"}))
+
+    assert_receive {[:belay, :queue, :claim, :start], %{system_time: _},
+                    %{queue: "default", demand: 1}},
+                   2_000
+
+    assert_receive {[:belay, :queue, :claim, :stop], %{duration: _},
+                    %{queue: "default", demand: 1, claimed: 1}},
+                   2_000
+
+    wait_until(fn -> Belay.stats(name)["default"]["succeeded"] == 1 end)
+  end
 end

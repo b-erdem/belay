@@ -8,6 +8,14 @@ defmodule Belay.Telemetry do
       metadata: `%{job, name, state}`
     * `[:belay, :job, :exception]` — metadata:
       `%{job, name, kind, reason, stacktrace}`
+    * `[:belay, :queue, :claim, :start]` — measurements: `%{system_time}`;
+      metadata: `%{queue, demand}`
+    * `[:belay, :queue, :claim, :stop]` — measurements: `%{duration}`;
+      metadata: `%{queue, demand, claimed}`
+    * `[:belay, :queue, :claim, :exception]` — metadata:
+      `%{queue, demand, kind, reason, stacktrace}`
+    * `[:belay, :queue, :scale]` — measurements:
+      `%{from, to, busy, capacity}`; metadata: `%{queue}`
 
   Attach the bundled logger for structured one-line logs:
 
@@ -22,12 +30,15 @@ defmodule Belay.Telemetry do
   ]
 
   @doc "Attach a one-line logger for job completions and crashes."
+  @spec attach_default_logger(Logger.level()) :: :ok | {:error, :already_exists}
   def attach_default_logger(level \\ :info) do
     :telemetry.attach_many("belay-default-logger", @events, &__MODULE__.handle_event/4, %{
       level: level
     })
   end
 
+  @doc "Detach the bundled logger."
+  @spec detach_default_logger() :: :ok
   def detach_default_logger do
     :telemetry.detach("belay-default-logger")
   end

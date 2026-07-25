@@ -88,12 +88,16 @@ defmodule Belay do
 
   # -- Supervision --------------------------------------------------------------
 
+  @doc false
+  @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
     config = Config.new(opts)
 
     Supervisor.start_link(__MODULE__, config, name: Module.concat(config.name, "Supervisor"))
   end
 
+  @doc false
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
     name = Keyword.get(opts, :name, Belay)
 
@@ -218,12 +222,16 @@ defmodule Belay do
 
   # -- Introspection & control --------------------------------------------------
 
-  @spec get_job(instance(), integer()) :: {:ok, Job.t()} | :error
+  @doc "Fetch a job by id."
+  @spec get_job(instance(), integer()) :: {:ok, Job.t()} | {:error, :not_found}
   def get_job(name, id) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
 
-    storage.get_job(ref, id)
+    case storage.get_job(ref, id) do
+      {:ok, job} -> {:ok, job}
+      :error -> {:error, :not_found}
+    end
   end
 
   @doc "Cancel a job: immediate for parked states, cooperative for running."
@@ -310,7 +318,7 @@ defmodule Belay do
   `{:error, {:job, state}}` for failure/cancellation, `{:error, :timeout}`.
   """
   @spec await_result(instance(), integer(), timeout()) ::
-          {:ok, term()} | {:error, {:job, :failed | :cancelled} | :timeout}
+          {:ok, term()} | {:error, {:job, :failed | :cancelled} | :not_found | :timeout}
   def await_result(name, id, timeout \\ 5_000) do
     config = Config.fetch!(name)
 
@@ -323,6 +331,9 @@ defmodule Belay do
 
         {:ok, %Job{state: state}} when state in ~w(failed cancelled) ->
           {:error, {:job, String.to_atom(state)}}
+
+        {:error, :not_found} ->
+          {:error, :not_found}
 
         _ ->
           :pending
@@ -384,6 +395,7 @@ defmodule Belay do
     :ok
   end
 
+  @doc "Deliver a durable signal scoped to one job."
   @spec signal_job(instance(), integer(), String.t() | atom(), map()) :: :ok
   def signal_job(name, job_id, signal_name, payload \\ %{}) do
     signal(name, "job:#{job_id}", signal_name, payload)
@@ -395,6 +407,7 @@ defmodule Belay do
     signal_job(name, job_id, "$steer", payload)
   end
 
+  @doc "Delete a previously delivered signal from a scope."
   @spec clear_signal(instance(), String.t() | atom(), String.t() | atom()) :: :ok
   def clear_signal(name, scope, signal_name) do
     config = Config.fetch!(name)
@@ -492,6 +505,8 @@ defmodule Belay do
     :ok
   end
 
+  @doc "Unsubscribe the calling process from a job's live event stream."
+  @spec unsubscribe_events(instance(), integer()) :: :ok
   def unsubscribe_events(name, job_id) do
     Registry.unregister(run_registry(name), {:events, job_id})
   end

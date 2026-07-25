@@ -19,6 +19,7 @@ defmodule Belay.Queues do
   alias Belay.Config
 
   @doc "Create or update a dynamic queue. Options as in the static config."
+  @spec put(GenServer.name(), atom() | String.t(), keyword()) :: :ok
   def put(name, queue, opts) when is_list(opts) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -33,6 +34,7 @@ defmodule Belay.Queues do
   end
 
   @doc "Delete a dynamic queue. Its node-local producers stop on the next sync."
+  @spec delete(GenServer.name(), atom() | String.t()) :: :ok
   def delete(name, queue) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -41,6 +43,7 @@ defmodule Belay.Queues do
   end
 
   @doc "List dynamic queues as `{name, opts}` pairs."
+  @spec list(GenServer.name()) :: [{String.t(), keyword()}]
   def list(name) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -50,6 +53,7 @@ defmodule Belay.Queues do
   end
 
   @doc false
+  @spec resolve_spec!(Config.t(), atom() | String.t()) :: map()
   def resolve_spec!(%Config{} = config, queue) do
     queue = to_string(queue)
 
@@ -60,6 +64,7 @@ defmodule Belay.Queues do
   end
 
   @doc false
+  @spec dynamic_specs(Config.t()) :: %{String.t() => map()}
   def dynamic_specs(%Config{} = config) do
     {storage, ref} = config.storage_ref
     {:ok, rows} = storage.list_dynamic_queues(ref)
@@ -75,6 +80,7 @@ defmodule Belay.Queues do
 
   # Stored as JSON; keywords/tuples round-trip through a plain map encoding.
   @doc false
+  @spec encode_opts(keyword()) :: map()
   def encode_opts(opts) do
     Map.new(opts, fn
       {:rate, rate} when is_list(rate) ->
@@ -92,6 +98,7 @@ defmodule Belay.Queues do
   end
 
   @doc false
+  @spec decode_opts(map()) :: keyword()
   def decode_opts(stored) do
     Enum.map(stored, fn
       {"rate", rate} ->
@@ -128,6 +135,7 @@ defmodule Belay.Crons do
   alias Belay.{Config, CronExpr}
 
   @doc "Create or update a cron entry. The expression is validated eagerly."
+  @spec put(GenServer.name(), String.t(), String.t(), module(), keyword()) :: :ok
   def put(name, cron_name, expression, worker, opts \\ []) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -147,6 +155,8 @@ defmodule Belay.Crons do
     :ok
   end
 
+  @doc "Delete a dynamic cron entry."
+  @spec delete(GenServer.name(), String.t()) :: :ok
   def delete(name, cron_name) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -154,7 +164,12 @@ defmodule Belay.Crons do
     storage.delete_dynamic_cron(ref, to_string(cron_name))
   end
 
+  @doc "Pause a dynamic cron entry."
+  @spec pause(GenServer.name(), String.t()) :: :ok
   def pause(name, cron_name), do: set_paused(name, cron_name, true)
+
+  @doc "Resume a dynamic cron entry."
+  @spec resume(GenServer.name(), String.t()) :: :ok
   def resume(name, cron_name), do: set_paused(name, cron_name, false)
 
   defp set_paused(name, cron_name, paused?) do
@@ -165,6 +180,7 @@ defmodule Belay.Crons do
   end
 
   @doc "List dynamic cron entries."
+  @spec list(GenServer.name()) :: [map()]
   def list(name) do
     config = Config.fetch!(name)
     {storage, ref} = config.storage_ref
@@ -174,6 +190,7 @@ defmodule Belay.Crons do
   end
 
   @doc false
+  @spec schedule_entries(Config.t()) :: [map()]
   # Entries for the scheduler: static config merged with (and overridden by)
   # dynamic rows; paused entries dropped; unparseable/unloadable rows skipped
   # with a warning rather than wedging the tick.

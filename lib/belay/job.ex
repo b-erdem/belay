@@ -52,17 +52,61 @@ defmodule Belay.Job do
     duplicate?: false
   ]
 
-  @type t :: %__MODULE__{}
+  @type t :: %__MODULE__{
+          id: integer() | nil,
+          kind: String.t() | nil,
+          queue: String.t() | nil,
+          state: String.t() | nil,
+          input: map() | nil,
+          meta: map() | nil,
+          priority: integer() | nil,
+          attempt: non_neg_integer() | nil,
+          max_attempts: pos_integer() | nil,
+          partition_key: String.t() | nil,
+          ready_at: DateTime.t() | nil,
+          lease_until: DateTime.t() | nil,
+          leased_by: String.t() | nil,
+          await_scope: String.t() | nil,
+          await_name: String.t() | nil,
+          workflow_id: String.t() | nil,
+          wf_name: String.t() | nil,
+          wf_deps: [String.t()] | nil,
+          wf_ignore: [String.t()] | nil,
+          cron_name: String.t() | nil,
+          cron_slot: DateTime.t() | nil,
+          unique_key: String.t() | nil,
+          unique_mode: String.t() | nil,
+          parent_id: integer() | nil,
+          budget_usd_micros: non_neg_integer() | nil,
+          budget_tokens: non_neg_integer() | nil,
+          spent_usd_micros: non_neg_integer() | nil,
+          spent_tokens: non_neg_integer() | nil,
+          result: binary() | nil,
+          errors: [map()] | nil,
+          cancel_requested: boolean() | nil,
+          inserted_at: DateTime.t() | nil,
+          started_at: DateTime.t() | nil,
+          finished_at: DateTime.t() | nil,
+          duplicate?: boolean()
+        }
 
   @terminal ~w(succeeded failed cancelled)
   @incomplete ~w(ready awaiting running held paused)
 
+  @doc "All terminal state names."
+  @spec terminal_states() :: [String.t()]
   def terminal_states, do: @terminal
+
+  @doc "All non-terminal state names."
+  @spec incomplete_states() :: [String.t()]
   def incomplete_states, do: @incomplete
 
+  @doc "Whether a job is in a terminal state."
+  @spec terminal?(t()) :: boolean()
   def terminal?(%__MODULE__{state: state}), do: state in @terminal
 
   @doc "Decode a succeeded job's result (ETF or JSON — see `Belay.Codec`)."
+  @spec result(t()) :: term()
   def result(%__MODULE__{result: bin}), do: Belay.Codec.decode(bin)
 
   @doc false

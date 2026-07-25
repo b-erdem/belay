@@ -2,10 +2,10 @@ defmodule Belay.Config do
   @moduledoc """
   The resolved runtime configuration of a Belay instance.
 
-  Built from the options passed to `Belay.start_link/1`; carried through
-  every storage and notifier callback. Applications normally never construct
-  one — it is documented because custom storage adapters and notifiers
-  receive it.
+  Built from the options passed to the Belay supervisor child spec; carried
+  through every storage and notifier callback. Applications normally never
+  construct one — it is documented because custom storage adapters and
+  notifiers receive it.
   """
 
   defstruct name: Belay,
@@ -29,6 +29,8 @@ defmodule Belay.Config do
 
   @type t :: %__MODULE__{}
 
+  @doc false
+  @spec new(keyword()) :: t()
   def new(opts) do
     opts = merge_otp_app(opts)
     name = Keyword.get(opts, :name, Belay)
@@ -72,6 +74,7 @@ defmodule Belay.Config do
   end
 
   @doc "Resolve the configured 32-byte encryption key, or nil."
+  @spec encryption_key(t()) :: binary() | nil
   def encryption_key(%__MODULE__{encryption: nil}), do: nil
 
   def encryption_key(%__MODULE__{encryption: {module, fun, args}}) do
@@ -96,13 +99,19 @@ defmodule Belay.Config do
     end)
   end
 
+  @doc false
+  @spec now(t()) :: DateTime.t()
   def now(%__MODULE__{clock: clock}), do: Belay.Clock.now(clock)
 
+  @doc false
+  @spec put(t()) :: t()
   def put(%__MODULE__{name: name} = config) do
     :persistent_term.put({Belay, name}, config)
     config
   end
 
+  @doc false
+  @spec fetch!(GenServer.name()) :: t()
   def fetch!(name) do
     :persistent_term.get({Belay, name})
   rescue
@@ -110,9 +119,12 @@ defmodule Belay.Config do
       reraise(ArgumentError, "no Belay instance named #{inspect(name)}", __STACKTRACE__)
   end
 
+  @doc false
+  @spec queue_spec(t(), atom() | String.t()) :: map()
   def queue_spec(%__MODULE__{queues: queues}, queue), do: Map.fetch!(queues, to_string(queue))
 
   @doc "Validate and normalize queue options into a producer spec."
+  @spec normalize_queue_opts(atom() | String.t(), keyword()) :: map()
   def normalize_queue_opts(queue, opts) when is_list(opts) do
     {limit, opts} = Keyword.pop(opts, :limit, 10)
 

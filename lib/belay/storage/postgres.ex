@@ -11,6 +11,8 @@ defmodule Belay.Storage.Postgres do
   alias Belay.Job
   alias Belay.Storage.Logic
 
+  @contract_major 1
+  @schema_migration 3
   @terminal ~w(succeeded failed cancelled)
 
   @jobs_columns ~w(id kind queue state input meta priority attempt max_attempts partition_key
@@ -23,6 +25,17 @@ defmodule Belay.Storage.Postgres do
 
   @impl Belay.Storage
   def child_spec({config, opts}) do
+    storage_ref = ref(config.name)
+
+    %{
+      id: {__MODULE__, storage_ref},
+      start: {__MODULE__, :start_link, [{config, opts}]}
+    }
+  end
+
+  @doc false
+  @spec start_link({Belay.Config.t(), keyword()}) :: GenServer.on_start()
+  def start_link({config, opts}) do
     url = Keyword.fetch!(opts, :url)
 
     start_opts =
@@ -33,10 +46,55 @@ defmodule Belay.Storage.Postgres do
       |> Keyword.put(:name, ref(config.name))
       |> Keyword.put(:types, Belay.Storage.PostgresTypes)
 
-    %{id: __MODULE__, start: {Postgrex, :start_link, [start_opts]}}
+    case Postgrex.start_link(start_opts) do
+      {:ok, pid} = started ->
+        case check_schema(ref(config.name)) do
+          :ok ->
+            started
+
+          {:error, reason} ->
+            GenServer.stop(pid)
+            {:error, reason}
+        end
+
+      other ->
+        other
+    end
   end
 
+  @doc false
+  @spec ref(module()) :: module()
   def ref(instance_name), do: Module.concat(instance_name, "Storage")
+
+  defp check_schema(ref) do
+    case Postgrex.query(
+           ref,
+           "SELECT max(version), max(contract_major) FROM belay_meta",
+           []
+         ) do
+      {:ok, %{rows: [[migration, @contract_major]]}}
+      when is_integer(migration) and migration >= @schema_migration ->
+        :ok
+
+      {:ok, %{rows: [[migration, contract]]}} ->
+        {:error,
+         RuntimeError.exception(
+           "incompatible Belay schema: expected contract major #{@contract_major} " <>
+             "and migration #{@schema_migration} or newer, got contract " <>
+             "#{inspect(contract)} and migration #{inspect(migration)}; run mix belay.migrate"
+         )}
+
+      {:error, %Postgrex.Error{postgres: %{code: code}}}
+      when code in [:undefined_table, :undefined_column] ->
+        {:error,
+         RuntimeError.exception(
+           "Belay schema is missing or outdated; run mix belay.migrate before starting Belay"
+         )}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   @doc """
   Convert a PostgreSQL URL into Postgrex options.
@@ -60,6 +118,7 @@ defmodule Belay.Storage.Postgres do
   `child_spec/1`, so callers may override with a custom `ssl:` keyword list,
   socket options, timeouts, or other Postgrex settings.
   """
+  @spec parse_url(String.t()) :: keyword()
   def parse_url(url) do
     uri = URI.parse(url)
 
@@ -1245,34 +1304,52 @@ defmodule Belay.Storage.Postgres do
        paused boolean NOT NULL DEFAULT false,
        updated_at timestamptz
      );
+     """},
+    {3,
+     """
+     ALTER TABLE belay_meta
+       ADD COLUMN IF NOT EXISTS contract_major int NOT NULL DEFAULT 1;
      """}
   ]
 
-  @doc "Create or update the schema (idempotent)."
+  @doc """
+  Create or update the schema (idempotent).
+
+  Migrations are serialized with a transaction-scoped advisory lock, so
+  multiple application nodes may run this concurrently during a deploy.
+  """
+  @spec migrate!(String.t()) :: :ok
   def migrate!(url) do
     with_conn(url, fn conn ->
-      q!(conn, "CREATE TABLE IF NOT EXISTS belay_meta (version int NOT NULL)", [])
+      Postgrex.transaction(conn, fn tx ->
+        q!(tx, "SELECT pg_advisory_xact_lock(hashtext($1))", ["belay:migrate"])
+        q!(tx, "CREATE TABLE IF NOT EXISTS belay_meta (version int NOT NULL)", [])
 
-      current =
-        case q!(conn, "SELECT max(version) FROM belay_meta", []) do
-          %{rows: [[nil]]} -> 0
-          %{rows: [[version]]} -> version
+        current =
+          case q!(tx, "SELECT max(version) FROM belay_meta", []) do
+            %{rows: [[nil]]} -> 0
+            %{rows: [[version]]} -> version
+          end
+
+        for {version, ddl} <- @migrations, version > current do
+          for statement <- String.split(ddl, ";", trim: true),
+              String.trim(statement) != "" do
+            q!(tx, statement, [])
+          end
+
+          q!(tx, "INSERT INTO belay_meta (version) VALUES ($1)", [version])
         end
 
-      for {version, ddl} <- @migrations, version > current do
-        for statement <- String.split(ddl, ";", trim: true),
-            String.trim(statement) != "" do
-          q!(conn, statement, [])
-        end
-
-        q!(conn, "INSERT INTO belay_meta (version) VALUES ($1)", [version])
-      end
+        :ok
+      end)
+      |> unwrap()
     end)
 
     :ok
   end
 
   @doc "Create the database if missing (connects to the postgres db)."
+  @spec ensure_database!(String.t()) :: :ok
   def ensure_database!(url) do
     opts = parse_url(url)
     database = opts[:database]
@@ -1298,6 +1375,7 @@ defmodule Belay.Storage.Postgres do
   end
 
   @doc "Drop and recreate the schema (tests only)."
+  @spec reset!(String.t()) :: :ok
   def reset!(url) do
     with_conn(url, fn conn ->
       q!(
@@ -1311,6 +1389,7 @@ defmodule Belay.Storage.Postgres do
   end
 
   @doc "Truncate all Belay tables (tests)."
+  @spec truncate!(GenServer.server()) :: :ok
   def truncate!(ref) do
     q!(
       ref,

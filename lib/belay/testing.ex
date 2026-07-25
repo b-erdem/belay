@@ -12,6 +12,8 @@ defmodule Belay.Testing do
   `%{succeeded: 3, failed: 1}`. Only claims jobs that are due at the current
   clock time — advance a `Belay.Clock.Sim` to reach scheduled work.
   """
+  @spec drain(Belay.instance(), atom() | String.t(), keyword()) ::
+          %{optional(atom()) => non_neg_integer()}
   def drain(name, queue, opts \\ []) do
     config = Config.fetch!(name)
     spec = Belay.Queues.resolve_spec!(config, queue)

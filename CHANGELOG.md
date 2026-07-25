@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.0-rc.7 — 2026-07-25
+
+Release-hardening candidate for the stable 1.0 contract.
+
+### Changed
+- **The public API is frozen and machine-checked.** Public functions now have
+  documentation and typespecs, with a regression test enforcing both.
+  `Belay.get_job/2` consistently returns `{:error, :not_found}` for a missing
+  job; `await_result/3` propagates that result immediately.
+- **The wire contract is stable.** Schema migration revision 3 introduces
+  `belay_meta.contract_major`, separating protocol compatibility from
+  additive migration bookkeeping. PostgreSQL storage checks compatibility
+  at startup and emits an actionable failure before producers start.
+- **Migrations are deploy-safe.** `migrate!/1` now applies all pending
+  revisions atomically under a transaction-scoped advisory lock, so multiple
+  nodes may invoke it concurrently.
+- **PostgreSQL support is explicit.** PostgreSQL 14–18 are supported; CI runs
+  the PostgreSQL suite on 14, 16, and 18 across the Elixir/OTP compatibility
+  matrix.
+- **Package verification now tests the artifact users receive.** CI unpacks
+  the Hex tarball, compiles it, and builds its docs. The formal-verification
+  overview required by ExDoc is included without shipping the nested
+  verification project.
+- Queue claims now emit `[:belay, :queue, :claim, :start | :stop |
+  :exception]` telemetry spans with queue, demand, and claim-count metadata.
+- Documentation now consistently names `steer_job/3` and reports the current
+  suite counts.
+
 ## 1.0.0-rc.6 — 2026-07-23
 
 ### Changed

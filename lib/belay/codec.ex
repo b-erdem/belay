@@ -18,9 +18,11 @@ defmodule Belay.Codec do
   @etf_tag 131
 
   @doc "Encode a term for storage (Elixir writes ETF)."
+  @spec encode(term()) :: binary()
   def encode(term), do: :erlang.term_to_binary(term)
 
   @doc "Decode a stored value: ETF or JSON by the leading-byte discriminator."
+  @spec decode(binary() | nil) :: term()
   def decode(nil), do: nil
   # `:safe` blocks new-atom creation and other unsafe constructs, so a
   # crafted ETF payload in these columns (they may be written by a foreign

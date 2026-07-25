@@ -25,7 +25,7 @@ defmodule Belay.ProductionTest do
 
     {:ok, 1} = mod.prune_jobs(ref, "succeeded", now, 86_400, 100)
 
-    assert Belay.get_job(name, job.id) == :error
+    assert Belay.get_job(name, job.id) == {:error, :not_found}
     assert Belay.events(name, job.id) == []
     assert {:ok, []} = Belay.steps(name, job.id)
 

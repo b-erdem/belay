@@ -22,6 +22,7 @@ defmodule Belay.CronExpr do
   @ranges %{minutes: 0..59, hours: 0..23, days: 1..31, months: 1..12, weekdays: 0..6}
 
   @doc "Parse an expression. Returns `{:ok, t}` or `{:error, reason}`."
+  @spec parse(String.t()) :: {:ok, t()} | {:error, String.t()}
   def parse(expression) when is_binary(expression) do
     source = String.trim(expression)
     expanded = Map.get(@nicknames, source, source)
@@ -47,6 +48,8 @@ defmodule Belay.CronExpr do
     end
   end
 
+  @doc "Parse an expression, raising `ArgumentError` when it is invalid."
+  @spec parse!(String.t()) :: t()
   def parse!(expression) do
     case parse(expression) do
       {:ok, expr} -> expr
@@ -55,6 +58,7 @@ defmodule Belay.CronExpr do
   end
 
   @doc "Does the minute containing `datetime` (UTC) match?"
+  @spec matches?(t(), DateTime.t()) :: boolean()
   def matches?(%__MODULE__{} = expr, %DateTime{} = datetime) do
     weekday = datetime |> Date.day_of_week() |> rem(7)
 
@@ -76,6 +80,7 @@ defmodule Belay.CronExpr do
   end
 
   @doc "Truncate a datetime to its minute slot."
+  @spec slot(DateTime.t()) :: DateTime.t()
   def slot(%DateTime{} = datetime) do
     %{datetime | second: 0, microsecond: {0, 6}}
   end

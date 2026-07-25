@@ -47,13 +47,18 @@ defmodule Belay.Dashboard do
 
   # -- Lifecycle ----------------------------------------------------------------
 
+  @doc false
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
+  @doc false
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
     %{id: {__MODULE__, Keyword.get(opts, :port, 4004)}, start: {__MODULE__, :start_link, [opts]}}
   end
 
   @doc "The port the dashboard is listening on (useful with `port: 0`)."
+  @spec port(GenServer.server()) :: :inet.port_number()
   def port(pid), do: GenServer.call(pid, :port)
 
   @impl GenServer
@@ -370,7 +375,7 @@ defmodule Belay.Dashboard do
          |> Map.put("events", Enum.map(events, &View.event_summary/1))
          |> Map.put("children", Enum.map(children, &View.job_summary/1))}
 
-      :error ->
+      {:error, :not_found} ->
         {404, %{"error" => "job #{id} not found"}}
     end
   end

@@ -39,6 +39,7 @@ defmodule Belay.Txn do
   alias Belay.Storage.Postgres
 
   @doc "Insert one job in the caller's transaction. Returns `{:ok, job}` (duplicates flagged)."
+  @spec insert(term(), Belay.instance(), Belay.buildable()) :: {:ok, Job.t()}
   def insert(conn_or_repo, name, {Belay.Worker, _worker, _input, _opts} = buildable) do
     case insert_all(conn_or_repo, name, [buildable]) do
       [job] ->
@@ -63,6 +64,7 @@ defmodule Belay.Txn do
   end
 
   @doc "Insert many jobs in the caller's transaction. Returns inserted jobs (dedupes skipped)."
+  @spec insert_all(term(), Belay.instance(), [Belay.buildable()]) :: [Job.t()]
   def insert_all(conn_or_repo, name, buildables) when is_list(buildables) do
     config = Config.fetch!(name)
 

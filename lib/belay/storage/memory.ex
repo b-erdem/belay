@@ -33,12 +33,17 @@ defmodule Belay.Storage.Memory do
   # -- Setup --------------------------------------------------------------------
 
   @impl Belay.Storage
+  @spec child_spec({Belay.Config.t(), keyword()}) :: Supervisor.child_spec()
   def child_spec({config, _opts}) do
     %{id: __MODULE__, start: {__MODULE__, :start_link, [ref(config.name)]}}
   end
 
+  @doc false
+  @spec start_link(GenServer.name()) :: GenServer.on_start()
   def start_link(name), do: GenServer.start_link(__MODULE__, :ok, name: name)
 
+  @doc false
+  @spec ref(module()) :: module()
   def ref(instance_name), do: Module.concat(instance_name, "Storage")
 
   @impl GenServer
