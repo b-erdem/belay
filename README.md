@@ -26,7 +26,7 @@ the CI compatibility matrix. Apache-2.0.
 
 ```elixir
 # mix.exs
-{:belay, "~> 1.0.0-rc.7"}
+{:belay, "~> 1.0"}
 ```
 
 ```elixir
@@ -273,11 +273,11 @@ run.
 
 ## Status
 
-**1.0.0-rc.7.** The API is broad and the evidence is unusually deep for a new
-engine, but it is still a release candidate. Production miles are the one
-feature that cannot be compressed into a test suite; evaluate it against your
-failure modes before replacing a queue that already works. Post-1.0 candidates:
-SQLite storage, batched acking, and additional language clients.
+**1.0.0.** The public API and wire contract are stable. Belay is tested against
+PostgreSQL 14–18 and Elixir 1.15–1.19 / OTP 26–28. Production adoption remains
+early, so evaluate it against your failure modes before replacing a queue that
+already works. Post-1.0 candidates: SQLite storage, batched acking, and
+additional language clients.
 
 ## License
 
