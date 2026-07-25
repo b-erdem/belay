@@ -36,6 +36,7 @@ defmodule Belay.MCP do
     * `:allow_mutations` — explicitly enable every mutation without an
       authorizer (default `false`); intended only for a trusted local client.
   """
+  @spec serve({module(), term()}, keyword()) :: :ok
   def serve(storage, opts \\ []) do
     case IO.read(:stdio, :line) do
       :eof ->

@@ -6,26 +6,53 @@ on:
   pull_request:
 
 jobs:
-  test:
-    name: Elixir ${{ matrix.elixir }} / ${{ matrix.storage }}
+  test-memory:
+    name: Memory / Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {elixir: "1.15", otp: "26", storage: memory}
-          - {elixir: "1.15", otp: "26", storage: postgres}
-          - {elixir: "1.17", otp: "27", storage: memory}
-          - {elixir: "1.17", otp: "27", storage: postgres}
-          - {elixir: "1.19", otp: "28", storage: memory}
-          - {elixir: "1.19", otp: "28", storage: postgres}
+          - {elixir: "1.15", otp: "26"}
+          - {elixir: "1.17", otp: "27"}
+          - {elixir: "1.19", otp: "28"}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ matrix.elixir }}-${{ matrix.otp }}-memory-${{ hashFiles('mix.lock') }}
+
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+
+  test-postgres:
+    name: PostgreSQL ${{ matrix.postgres }} / Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {postgres: "14", elixir: "1.15", otp: "26"}
+          - {postgres: "16", elixir: "1.17", otp: "27"}
+          - {postgres: "18", elixir: "1.19", otp: "28"}
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_PASSWORD: belay
-          POSTGRES_DB: belay_v2_test
+          POSTGRES_DB: belay_test
         ports: ["55433:5432"]
         options: >-
           --health-cmd pg_isready
@@ -46,17 +73,11 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.storage }}-${{ hashFiles('mix.lock') }}
+          key: mix-${{ matrix.elixir }}-${{ matrix.otp }}-postgres-${{ matrix.postgres }}-${{ hashFiles('mix.lock') }}
 
       - run: mix deps.get
-
       - run: mix compile --warnings-as-errors
-
       - run: mix test
-        if: matrix.storage == 'memory'
-
-      - run: mix test
-        if: matrix.storage == 'postgres'
         env:
           BELAY_PG: "1"
 
@@ -76,7 +97,13 @@ jobs:
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
       - run: mix docs --warnings-as-errors
-      - run: mix hex.build
+      - name: Build and verify the published package
+        run: |
+          mix hex.build --unpack --output /tmp/belay-package
+          cd /tmp/belay-package
+          mix deps.get
+          mix compile --warnings-as-errors
+          mix docs --warnings-as-errors
 
   formal-smoke:
     name: Formal smoke and mutation
@@ -100,3 +127,16 @@ jobs:
 
       - name: Check attempt fence and prove all four mutants fail
         run: TLA2TOOLS_JAR=/tmp/tla2tools.jar verify/check.sh
+
+  required:
+    name: CI success
+    if: ${{ always() }}
+    needs: [test-memory, test-postgres, quality, formal-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify every required job passed
+        run: |
+          test "${{ needs.test-memory.result }}" = "success"
+          test "${{ needs.test-postgres.result }}" = "success"
+          test "${{ needs.quality.result }}" = "success"
+          test "${{ needs.formal-smoke.result }}" = "success"

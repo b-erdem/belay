@@ -110,7 +110,29 @@ defmodule Belay.Producer do
       {storage, ref} = config.storage_ref
 
       {:ok, jobs} =
-        storage.claim(ref, spec, demand, config.node_id, config.lease_ttl, Config.now(config))
+        :telemetry.span(
+          [:belay, :queue, :claim],
+          %{queue: state.queue, demand: demand},
+          fn ->
+            result =
+              storage.claim(
+                ref,
+                spec,
+                demand,
+                config.node_id,
+                config.lease_ttl,
+                Config.now(config)
+              )
+
+            claimed =
+              case result do
+                {:ok, jobs} -> length(jobs)
+                _ -> 0
+              end
+
+            {result, %{queue: state.queue, demand: demand, claimed: claimed}}
+          end
+        )
 
       {chunked, plain} = Enum.split_with(jobs, &chunk_opts(&1))
 

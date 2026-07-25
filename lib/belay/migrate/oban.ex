@@ -36,6 +36,7 @@ defmodule Belay.Migrate.Oban do
 
   Options: `:mapping` — `%{"Old.Worker" => "New.Worker"}` kind renames.
   """
+  @spec analyze(GenServer.server(), keyword()) :: map()
   def analyze(conn, opts \\ []) do
     mapping = Keyword.get(opts, :mapping, %{})
 
@@ -94,6 +95,10 @@ defmodule Belay.Migrate.Oban do
   `%{migrated: n, skipped_existing: n}`. Only workers that resolve to a
   Belay worker module are migrated unless `force: true`.
   """
+  @spec execute(GenServer.server(), map(), keyword()) :: %{
+          migrated: non_neg_integer(),
+          skipped_existing: non_neg_integer()
+        }
   def execute(conn, report, opts \\ []) do
     force? = Keyword.get(opts, :force, false)
     now = DateTime.utc_now()

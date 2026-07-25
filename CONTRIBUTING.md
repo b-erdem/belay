@@ -8,15 +8,18 @@ to work on:
 ```bash
 mix deps.get
 mix test                # full suite against the in-memory adapter
-BELAY_PG=1 mix test   # same suite against Postgres
+BELAY_PG=1 mix test     # same suite against Postgres
 ```
 
 The Postgres run expects a server at `localhost:55433` (password `belay`):
 
 ```bash
 docker run -d --name belay-postgres -e POSTGRES_PASSWORD=belay \
-  -e POSTGRES_DB=belay_v2_test -p 55433:5432 postgres:16
+  -e POSTGRES_DB=belay_test -p 55433:5432 postgres:16
 ```
+
+CI additionally runs the PostgreSQL suite against supported endpoints 14
+and 18.
 
 ## The rules that matter
 

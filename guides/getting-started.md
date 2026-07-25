@@ -9,7 +9,7 @@ no Ecto, no Redis, no separate orchestrator service.
 ```elixir
 # mix.exs
 def deps do
-  [{:belay, "~> 1.0.0-rc.6"}]
+  [{:belay, "~> 1.0.0-rc.7"}]
 end
 ```
 
@@ -19,7 +19,9 @@ Create the schema once (from a release task, migration, or iex):
 Belay.Storage.Postgres.migrate!("postgres://user:pass@localhost/my_app")
 ```
 
-`migrate!/1` is idempotent and versioned — safe to run on every deploy.
+`migrate!/1` is idempotent, transactional, and serialized — safe to run on
+every node during a deploy. Belay supports PostgreSQL 14–18 and tests the
+oldest, middle, and newest supported releases in CI.
 
 ## Configure and start an instance
 

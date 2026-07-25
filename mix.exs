@@ -1,7 +1,7 @@
 defmodule Belay.MixProject do
   use Mix.Project
 
-  @version "1.0.0-rc.6"
+  @version "1.0.0-rc.7"
   @source_url "https://github.com/b-erdem/belay"
 
   def project do
@@ -65,11 +65,10 @@ defmodule Belay.MixProject do
     [
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url},
-      # The formal-verification harness (verify/) lives in the repo, not the
-      # published package — it is evidence, not runtime code, and shipping a
-      # nested mix project inside a library tarball confuses tooling.
-      files: ~w(lib guides assets mix.exs README.md DESIGN.md SCHEMA.md CHANGELOG.md
-           CONTRIBUTING.md SECURITY.md LICENSE)
+      # Ship the formal-verification overview used by ExDoc, but not the
+      # nested verification project and its generated evidence.
+      files: ~w(lib guides assets verify/README.md mix.exs README.md DESIGN.md SCHEMA.md
+           CHANGELOG.md CONTRIBUTING.md SECURITY.md LICENSE)
     ]
   end
 end

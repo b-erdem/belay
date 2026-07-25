@@ -25,6 +25,8 @@ defmodule Belay.Batch do
 
   Returns `{:ok, batch_id, jobs_by_name}`.
   """
+  @spec insert(Belay.instance(), [Belay.buildable()], keyword()) ::
+          {:ok, String.t(), %{String.t() => Belay.Job.t()}}
   def insert(name, buildables, opts \\ []) when is_list(buildables) do
     workflow = Workflow.new(workflow_id: Keyword.get_lazy(opts, :batch_id, &random_id/0))
 
@@ -58,9 +60,11 @@ defmodule Belay.Batch do
   end
 
   @doc "Batch status: `%{total:, state_counts:, done?:}` (callback included)."
+  @spec status(Belay.instance(), String.t()) :: Belay.Workflow.status()
   def status(name, batch_id), do: Workflow.status(name, batch_id)
 
   @doc "All jobs in the batch, callback included."
+  @spec jobs(Belay.instance(), String.t()) :: [Belay.Job.t()]
   def jobs(name, batch_id), do: Workflow.jobs(name, batch_id)
 
   defp random_id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)

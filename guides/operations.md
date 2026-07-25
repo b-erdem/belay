@@ -2,6 +2,10 @@
 
 What actually happens in production, and the knobs you own.
 
+Belay supports PostgreSQL 14–18. CI runs the PostgreSQL suite against 14,
+16, and 18, paired with the oldest, middle, and newest supported Elixir/OTP
+combinations.
+
 ## Delivery guarantees, stated plainly
 
 Belay is **at-least-once**. A worker that dies after doing the work but

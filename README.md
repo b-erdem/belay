@@ -19,13 +19,14 @@ continue from the first unfinished step. The same journal powers spend
 accounting and replay debugging.
 
 Dependencies: Postgrex, Jason, telemetry — no Ecto requirement, no Redis,
-no separate service. Apache-2.0.
+no separate service. PostgreSQL 14–18 are supported and exercised across
+the CI compatibility matrix. Apache-2.0.
 
 ## Quick start
 
 ```elixir
 # mix.exs
-{:belay, "~> 1.0.0-rc.6"}
+{:belay, "~> 1.0.0-rc.7"}
 ```
 
 ```elixir
@@ -190,7 +191,7 @@ deep-linkable (`#workflow=<id>`), with the full step journal one click away:
 |---|---|
 | Durable steps + budgets | `step/4` with `cost:`; `budget: [usd:, tokens:]` — committed steps replay, jobs fail after crossing a limit |
 | Human-in-the-loop | `await/3` parks at zero cost; `signal_job/4` wakes instantly; deadlines |
-| Steering & cancellation | `steer/3` injects guidance mid-run; cooperative cancel at step boundaries |
+| Steering & cancellation | `steer_job/3` injects guidance mid-run; cooperative cancel at step boundaries |
 | Dynamic children | `spawn/3`, `await_children/1`, `map_children/5` — replay-safe runtime DAGs |
 | Workflows & batches | declared DAGs, transactional release, cascade/ignore policies |
 | Event streams | `emit/2` + live subscriptions + offset replay — survives crashes |
@@ -221,7 +222,7 @@ Numbers from this repo's reproducible harnesses on a laptop (Postgres 16):
 | Trace conformance | **7/7 real execution traces admitted** (60/60 events), including crash/reclaim and cancel windows | `verify/traces/` (via `Attest.trace_check/2`) |
 | Attempt fencing | Complete 10-state model passes; removing the fence produces the expected zombie-ack counterexample | `verify/attempt_fence/` |
 | Schedule exploration | READ COMMITTED wake race reproduced + fix proven across 400 schedules | `verify/wake_protocol/` |
-| Suites | 134 (Memory) + 144 (PostgreSQL), same behavioral suite plus PostgreSQL-only integration checks, `--warnings-as-errors` | `mix test` |
+| Suites | 137 (Memory) + 149 (PostgreSQL), same behavioral suite plus PostgreSQL-only integration checks, `--warnings-as-errors` | `mix test` |
 
 Six real bugs were found by these harnesses before any user could: two by
 the chaos soak (a READ COMMITTED wake race among them), one by the 7-hour
@@ -272,7 +273,7 @@ run.
 
 ## Status
 
-**1.0.0-rc.6.** The API is broad and the evidence is unusually deep for a new
+**1.0.0-rc.7.** The API is broad and the evidence is unusually deep for a new
 engine, but it is still a release candidate. Production miles are the one
 feature that cannot be compressed into a test suite; evaluate it against your
 failure modes before replacing a queue that already works. Post-1.0 candidates:

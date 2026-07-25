@@ -1,6 +1,6 @@
 # The Belay Wire Contract
 
-**Contract v1 · schema migration 2 · status: draft-stable (frozen at 1.0.0)**
+**Contract v1 · schema migration 3 · status: stable**
 
 Belay's protocol is its Postgres schema. Everything an SDK in any language
 needs — enqueueing, claiming, acking, steps, signals, children, workflows —
@@ -12,9 +12,12 @@ Keywords MUST / SHOULD / MAY are used in the RFC sense.
 
 ## 1. Compatibility rules
 
-- The contract version maps to `belay_meta.version` (currently 2). SDKs
-  MUST check it at startup and refuse to run against a higher major schema
-  than they know.
+- `belay_meta.contract_major` is the wire-contract major (currently 1);
+  `belay_meta.version` is the monotonically increasing migration revision
+  (currently 3). SDKs MUST check both at startup, refuse a higher contract
+  major than they know, and refuse a migration older than the minimum they
+  require. They MUST tolerate newer migrations within a known contract
+  major.
 - Within a contract major version, changes are **additive only**: new
   columns (nullable or defaulted), new tables, new index variants. SDKs MUST
   therefore never `SELECT *`-depend on column order and MUST tolerate unknown
@@ -106,7 +109,9 @@ cron_slot) WHERE cron_name IS NOT NULL; unique
 - `belay_queues (name, opts, updated_at)` / `belay_crons (name,
   expression, worker, input, opts, paused, updated_at)` — runtime CRUD rows,
   reconciled by every node.
-- `belay_meta (version)` — migration bookkeeping.
+- `belay_meta (version, contract_major)` — migration revision and wire-
+  contract compatibility. These are deliberately separate: additive schema
+  revisions do not imply a breaking protocol major.
 
 ## 4. State machine
 

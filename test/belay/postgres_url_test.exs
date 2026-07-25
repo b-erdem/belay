@@ -43,7 +43,7 @@ defmodule Belay.PostgresURLTest do
   test "explicit storage options override URL-derived options" do
     custom_ssl = [verify: :verify_none]
 
-    %{start: {Postgrex, :start_link, [opts]}} =
+    %{start: {Postgres, :start_link, [{config, opts}]}} =
       Postgres.child_spec(
         {%{name: Belay.PostgresURLTest.Instance},
          url: "postgres://localhost/jobs?sslmode=require&pool_size=4",
@@ -51,9 +51,9 @@ defmodule Belay.PostgresURLTest do
          pool_size: 7}
       )
 
+    assert config.name == Belay.PostgresURLTest.Instance
     assert opts[:ssl] == custom_ssl
     assert opts[:pool_size] == 7
-    assert opts[:name] == Postgres.ref(Belay.PostgresURLTest.Instance)
   end
 
   test "rejects unsupported schemes, fallback SSL modes, and invalid integers" do

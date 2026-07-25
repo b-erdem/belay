@@ -130,10 +130,13 @@ defmodule Belay.Notifier.Postgres do
   end
 
   @impl Belay.Notifier
+  @doc false
   def child_spec({config, opts}) do
     %{id: __MODULE__, start: {__MODULE__, :start_link, [{config, opts}]}}
   end
 
+  @doc false
+  @spec start_link({Config.t(), keyword()}) :: GenServer.on_start()
   def start_link({config, opts}), do: GenServer.start_link(__MODULE__, {config, opts})
 
   @impl GenServer
