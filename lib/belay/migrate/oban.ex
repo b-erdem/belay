@@ -111,7 +111,8 @@ defmodule Belay.Migrate.Oban do
         conn,
         """
         SELECT id, worker, queue, args, state::text, attempt, max_attempts,
-               priority, scheduled_at, errors
+               priority, scheduled_at, errors, #{column_or_null(conn, "meta", "jsonb")},
+               #{column_or_null(conn, "tags", "text[]")}
         FROM oban_jobs
         WHERE state::text = ANY($1) AND worker = ANY($2)
         ORDER BY id
@@ -136,7 +137,20 @@ defmodule Belay.Migrate.Oban do
   @doc false
   # One Oban row -> Belay insert params. Public-shaped for tests.
   def convert(
-        [id, worker, queue, args, state, attempt, max_attempts, priority, scheduled_at, errors],
+        [
+          id,
+          worker,
+          queue,
+          args,
+          state,
+          attempt,
+          max_attempts,
+          priority,
+          scheduled_at,
+          errors,
+          meta,
+          tags
+        ],
         kinds,
         now
       ) do
@@ -158,9 +172,37 @@ defmodule Belay.Migrate.Oban do
       priority: priority,
       ready_at: ready_at,
       errors: convert_errors(errors),
-      meta: %{"migrated_from_oban_id" => id},
+      meta: convert_meta(meta, tags, id),
       inserted_at: now
     }
+  end
+
+  # `meta` and `tags` arrived in Oban 2.0, and this task reads someone else's
+  # production table — selecting a column that isn't there would fail the
+  # whole migration, which is worse than the data loss it fixes.
+  defp column_or_null(conn, column, type) do
+    %{rows: rows} =
+      Postgrex.query!(
+        conn,
+        """
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'oban_jobs' AND column_name = $1
+        """,
+        [column]
+      )
+
+    if rows == [], do: "NULL::#{type}", else: column
+  end
+
+  # Oban applications routinely carry their own data in `meta` (and Oban Pro
+  # leans on it), and a queue partitioned on {:meta, key} would misbehave for
+  # migrated rows if it were dropped. Belay's own marker is merged on top, so
+  # it always wins.
+  defp convert_meta(meta, tags, id) do
+    base = if is_map(meta), do: meta, else: %{}
+    base = if tags in [nil, []], do: base, else: Map.put(base, "oban_tags", tags)
+
+    Map.put(base, "migrated_from_oban_id", id)
   end
 
   # Oban errors are a jsonb[] of %{"at", "attempt", "error"}; Belay errors

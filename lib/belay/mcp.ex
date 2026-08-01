@@ -19,6 +19,76 @@ defmodule Belay.MCP do
 
   @protocol_version "2025-06-18"
 
+  # One definition drives both `tools/list` and argument validation, so the
+  # schema a client is handed is exactly the schema it is held to.
+  @tool_specs [
+    %{
+      name: "stats",
+      description: "Per-queue, per-state job counts across the installation.",
+      properties: %{},
+      required: []
+    },
+    %{
+      name: "list_jobs",
+      description: "List jobs newest-first. All filters optional.",
+      properties: %{
+        "queue" => %{"type" => "string"},
+        "state" => %{
+          "type" => "string",
+          "enum" => ~w(ready running awaiting held paused succeeded failed cancelled)
+        },
+        "workflow_id" => %{"type" => "string"},
+        "limit" => %{"type" => "integer", "default" => 20}
+      },
+      required: []
+    },
+    %{
+      name: "get_job",
+      description:
+        "Full detail for one job: fields, errors, recorded steps with costs, emitted events, and children.",
+      properties: %{"id" => %{"type" => "integer"}},
+      required: ["id"]
+    },
+    %{
+      name: "workflow_status",
+      description: "State counts and completion for a workflow or batch.",
+      properties: %{"workflow_id" => %{"type" => "string"}},
+      required: ["workflow_id"]
+    },
+    %{
+      name: "retry_job",
+      description: "MUTATES: resurrect a failed or cancelled job for another run.",
+      properties: %{"id" => %{"type" => "integer"}},
+      required: ["id"]
+    },
+    %{
+      name: "cancel_job",
+      description: "MUTATES: cancel a job (immediate when parked, cooperative when running).",
+      properties: %{"id" => %{"type" => "integer"}},
+      required: ["id"]
+    },
+    %{
+      name: "signal",
+      description: "MUTATES: deliver a durable signal to a scope (e.g. approve an awaiting job).",
+      properties: %{
+        "scope" => %{"type" => "string", "description" => "e.g. job:123 or wf:<id>"},
+        "name" => %{"type" => "string"},
+        "payload" => %{"type" => "object", "default" => %{}}
+      },
+      required: ["scope", "name"]
+    },
+    %{
+      name: "steer_job",
+      description:
+        "MUTATES: inject steering guidance a running job reads at its next step boundary.",
+      properties: %{
+        "id" => %{"type" => "integer"},
+        "payload" => %{"type" => "object"}
+      },
+      required: ["id", "payload"]
+    }
+  ]
+
   # -- Serving ------------------------------------------------------------------
 
   @doc """
@@ -97,18 +167,10 @@ defmodule Belay.MCP do
       ) do
     args = Map.get(params, "arguments", %{})
 
-    with :ok <-
-           authorize(
-             Keyword.get(opts, :authorizer),
-             Keyword.get(opts, :allow_mutations, false),
-             tool,
-             args
-           ),
-         {:ok, data} <- call_tool(tool, args, storage) do
-      result(id, %{
-        "content" => [%{"type" => "text", "text" => Jason.encode!(data, pretty: true)}]
-      })
-    else
+    case call_and_encode(tool, args, storage, opts) do
+      {:ok, text} ->
+        result(id, %{"content" => [%{"type" => "text", "text" => text}]})
+
       {:error, message} ->
         result(id, %{
           "content" => [%{"type" => "text", "text" => message}],
@@ -122,6 +184,80 @@ defmodule Belay.MCP do
   end
 
   def handle_request(_request, _storage, _opts), do: nil
+
+  # A tool call must always answer on the JSON-RPC channel. Every stage here
+  # can raise on hostile or merely sloppy input — a caller-supplied authorizer,
+  # an argument of the wrong type reaching a bound query parameter, a stored
+  # value that will not re-encode — and an escaping raise unwinds the serve
+  # loop and takes the client's whole session down with it.
+  defp call_and_encode(tool, args, storage, opts) do
+    with :ok <-
+           authorize(
+             Keyword.get(opts, :authorizer),
+             Keyword.get(opts, :allow_mutations, false),
+             tool,
+             args
+           ),
+         :ok <- validate_args(tool, args),
+         {:ok, data} <- call_tool(tool, args, storage) do
+      {:ok, Jason.encode!(data, pretty: true)}
+    end
+  rescue
+    error -> {:error, "#{tool} failed: #{Exception.message(error)}"}
+  catch
+    :exit, reason -> {:error, "#{tool} failed: #{inspect(reason)}"}
+    :throw, value -> {:error, "#{tool} failed: #{inspect(value)}"}
+  end
+
+  # The advertised inputSchema, actually enforced. Without this a client that
+  # sends `"id": "42"` (or 42.0 — LLM clients do both) binds a non-integer to
+  # a bigint query parameter and the encode error kills the transport.
+  defp validate_args(tool, args) when is_map(args) do
+    case Enum.find(@tool_specs, &(&1.name == tool)) do
+      nil -> {:error, "unknown tool: #{tool}"}
+      spec -> with :ok <- check_required(spec, args), do: check_types(spec, args)
+    end
+  end
+
+  defp validate_args(_tool, _args), do: {:error, "arguments must be an object"}
+
+  defp check_required(spec, args) do
+    case Enum.reject(spec.required, &Map.has_key?(args, &1)) do
+      [] -> :ok
+      missing -> {:error, "missing required argument(s): #{Enum.join(missing, ", ")}"}
+    end
+  end
+
+  defp check_types(spec, args) do
+    Enum.reduce_while(spec.properties, :ok, fn {key, property}, :ok ->
+      case Map.fetch(args, key) do
+        :error -> {:cont, :ok}
+        {:ok, value} -> {:cont, :ok} |> check_property(key, property, value)
+      end
+    end)
+  end
+
+  defp check_property(cont, key, %{"type" => type} = property, value) do
+    enum = Map.get(property, "enum")
+
+    cond do
+      not type_ok?(type, value) ->
+        {:halt, {:error, "argument #{key} must be #{article(type)} #{type}, got: #{inspect(value)}"}}
+
+      is_list(enum) and value not in enum ->
+        {:halt, {:error, "argument #{key} must be one of: #{Enum.join(enum, ", ")}"}}
+
+      true ->
+        cont
+    end
+  end
+
+  defp type_ok?("string", value), do: is_binary(value)
+  defp type_ok?("integer", value), do: is_integer(value)
+  defp type_ok?("object", value), do: is_map(value)
+
+  defp article("integer"), do: "an"
+  defp article(_type), do: "a"
 
   @mutating_tools ~w(retry_job cancel_job signal steer_job)
 
@@ -148,75 +284,17 @@ defmodule Belay.MCP do
   # -- Tools --------------------------------------------------------------------
 
   defp tools do
-    [
-      tool("stats", "Per-queue, per-state job counts across the installation.", %{}),
-      tool("list_jobs", "List jobs newest-first. All filters optional.", %{
-        "queue" => %{"type" => "string"},
-        "state" => %{
-          "type" => "string",
-          "enum" => ~w(ready running awaiting held paused succeeded failed cancelled)
-        },
-        "workflow_id" => %{"type" => "string"},
-        "limit" => %{"type" => "integer", "default" => 20}
-      }),
-      tool(
-        "get_job",
-        "Full detail for one job: fields, errors, recorded steps with costs, emitted events, and children.",
-        %{"id" => %{"type" => "integer"}},
-        ["id"]
-      ),
-      tool(
-        "workflow_status",
-        "State counts and completion for a workflow or batch.",
-        %{
-          "workflow_id" => %{"type" => "string"}
-        },
-        ["workflow_id"]
-      ),
-      tool(
-        "retry_job",
-        "MUTATES: resurrect a failed or cancelled job for another run.",
-        %{"id" => %{"type" => "integer"}},
-        ["id"]
-      ),
-      tool(
-        "cancel_job",
-        "MUTATES: cancel a job (immediate when parked, cooperative when running).",
-        %{"id" => %{"type" => "integer"}},
-        ["id"]
-      ),
-      tool(
-        "signal",
-        "MUTATES: deliver a durable signal to a scope (e.g. approve an awaiting job).",
-        %{
-          "scope" => %{"type" => "string", "description" => "e.g. job:123 or wf:<id>"},
-          "name" => %{"type" => "string"},
-          "payload" => %{"type" => "object", "default" => %{}}
-        },
-        ["scope", "name"]
-      ),
-      tool(
-        "steer_job",
-        "MUTATES: inject steering guidance a running job reads at its next step boundary.",
-        %{
-          "id" => %{"type" => "integer"},
-          "payload" => %{"type" => "object"}
-        },
-        ["id", "payload"]
-      )
-    ]
-  end
-
-  defp tool(name, description, properties, required \\ []) do
-    %{
-      "name" => name,
-      "description" => description,
-      "inputSchema" => %{
-        "type" => "object",
-        "properties" => properties,
-        "required" => required
+    for spec <- @tool_specs do
+      %{
+        "name" => spec.name,
+        "description" => spec.description,
+        "inputSchema" => %{
+          "type" => "object",
+          "properties" => spec.properties,
+          "required" => spec.required
+        }
       }
-    }
+    end
   end
 
   defp call_tool("stats", _args, {mod, ref}) do
@@ -231,6 +309,7 @@ defmodule Belay.MCP do
       |> Map.take(["queue", "state", "workflow_id", "limit"])
       |> Map.new(fn {k, v} -> {String.to_existing_atom(k), v} end)
       |> Map.put_new(:limit, 20)
+      |> Map.update!(:limit, &clamp_limit/1)
 
     {:ok, jobs} = mod.list_jobs(ref, filters)
 
@@ -295,6 +374,13 @@ defmodule Belay.MCP do
   end
 
   defp call_tool(name, _args, _storage), do: {:error, "unknown tool: #{name}"}
+
+  # A negative limit is a SQL error and an unbounded one materializes the
+  # whole table into one response.
+  @max_limit 500
+
+  defp clamp_limit(limit) when is_integer(limit), do: limit |> max(1) |> min(@max_limit)
+  defp clamp_limit(_limit), do: 20
 
   # -- Serialization ------------------------------------------------------------
 

@@ -1,5 +1,79 @@
 # Changelog
 
+## Unreleased
+
+Fixes for everything found by a post-1.0 adversarial review of the whole
+library. Every item below ships with a regression test that fails on 1.0.0.
+No API was removed or renamed, and no migration is required.
+
+### Fixed
+- **Maintenance could stop running.** A job whose `kind` no longer resolved to
+  a loaded module — a worker renamed or removed in a deploy, or a row written
+  by another SDK — could prevent lease reclamation, the parent-wake backstop,
+  and retention pruning from completing. Such jobs now retry on the default
+  schedule and fail normally with the real error journaled.
+- **Signals delivered to a job's workflow scope did not wake it.** `await/3`
+  reads a priority list of scopes but parks on one, and delivery only matched
+  that one, so `Belay.signal(inst, "wf:<id>", name)` woke nothing once the job
+  had parked — and with no deadline, that job never ran again. Delivery now
+  matches every scope the await reads.
+- **A timed-out await could never park again.** Await fields survived
+  non-await outcomes, so after a timeout was retried every later attempt
+  returned `{:error, :timeout}` immediately until `max_attempts` ran out.
+  Terminal rows no longer advertise a live await either.
+- **`get_signal` was non-deterministic on PostgreSQL.** A signal name present
+  in more than one scope returned whichever row the planner reached first,
+  which also diverged from the Memory adapter. Scope priority is now explicit.
+- **Wrong or rotated encryption keys burned every attempt silently.**
+  Decryption ran outside the outcome path, so the job was reclaimed as an
+  opaque `lease_expired` instead of failing with the real error. One
+  undecryptable job also no longer affects the chunk it was gathered into.
+- **The MCP server now validates tool arguments and cannot be taken down by a
+  bad one.** Arguments are checked against the advertised `inputSchema`, and
+  failures return an `isError` result instead of ending the session.
+- **The dashboard's cross-origin protection was insufficient** for instances
+  reachable by a hostname other than the one they were configured for. Adds
+  `:allowed_hosts` (see below) — **if you run the dashboard bound beyond
+  loopback, set it explicitly.** 500 responses no longer include internal
+  exception messages, and `?limit=` is bounded.
+- **Dynamic `manual: true` queues were claimed automatically.** Only static
+  config was filtered, so a runtime manual queue got producers on every node.
+- **Dynamic crons with `budget:` or `unique:` options crashed on PostgreSQL**
+  while working on Memory, and a cron naming a non-worker module could stop
+  crons from firing.
+- **`:shutdown_grace` did nothing.** It was documented, parsed, and consumed
+  by nothing: running jobs were killed mid-step on every deploy and burned an
+  attempt via lease expiry. They now get the configured grace.
+- **A workflow member deduped away by a `unique:` key left its dependents
+  held forever.** `Workflow.insert/2` now refuses the insert explicitly.
+- Two executors for the same job on one node no longer cause the live one to
+  be killed; a zombie executor's `emit/2` can no longer fail the live attempt;
+  and `Belay.Txn.insert/3` no longer raises inside the caller's transaction
+  when a windowed unique key dedupes across a window boundary.
+- Clearer errors for `unique: [within: ...]` and misconfigured encryption
+  keys, which previously raised `FunctionClauseError` and
+  `Protocol.UndefinedError` from inside the error path itself.
+- The Oban migrator carries `meta` and `tags` across instead of dropping
+  them (and still works against tables that predate those columns).
+
+### Added
+- `:allowed_hosts` on `Belay.Dashboard` — the `Host` values it will answer
+  to, which is what actually pins the dashboard to the names you expect.
+  Defaults to the loopback names when bound to loopback, and to `:any`
+  otherwise, so proxied deployments are unaffected.
+- `:max_result_bytes` — reject job results above a size. Unset by default;
+  oversized results are logged either way. Step values keep their own cap.
+- `mix belay.migrate` — the task two schema errors already told users to run.
+- `verify/signal_scopes/`, a Lockstep model of the signal/await scope
+  protocol: the 1.0.0 delivery rule loses the wake at iteration 1, matching
+  the read set without locking it still races, and the shipped fix survives
+  400 explored schedules.
+
+### Changed
+- Telemetry docs for `[:belay, :queue, :scale]`, the `Belay.Storage`
+  `queue_spec` type, and `Belay.Testing.drain/3`'s return value now describe
+  what the code actually does.
+
 ## 1.0.0 — 2026-07-25
 
 First stable release. The public API and wire contract are now frozen for the

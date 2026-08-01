@@ -93,9 +93,31 @@ defmodule Belay.Workflow do
 
     {:ok, jobs} = storage.insert_jobs(ref, rows, now)
 
+    check_complete!(workflow, jobs)
+
     jobs |> Enum.map(& &1.queue) |> Enum.uniq() |> Enum.each(&Belay.poke(config, &1))
 
     {:ok, Map.new(jobs, &{&1.wf_name, &1})}
+  end
+
+  # Inserts skip rows whose user-supplied `unique:` key collides with an
+  # existing incomplete job. For a lone job that is the point; for a workflow
+  # member it is fatal and silent — dependents were inserted `held`, and
+  # settlement treats a missing dependency as neither satisfied nor doomed,
+  # so they stay held forever while `status/2` never reports done.
+  defp check_complete!(workflow, jobs) do
+    inserted = MapSet.new(jobs, & &1.wf_name)
+
+    case workflow.names |> MapSet.difference(inserted) |> MapSet.to_list() do
+      [] ->
+        :ok
+
+      missing ->
+        raise ArgumentError,
+              "workflow #{workflow.id} could not insert #{inspect(Enum.sort(missing))}: " <>
+                "a unique: key collided with an existing incomplete job. Dependents would " <>
+                "wait on them forever, so nothing was started."
+    end
   end
 
   @doc "All jobs in a workflow."

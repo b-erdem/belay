@@ -41,26 +41,48 @@ defmodule Belay.Txn do
   @doc "Insert one job in the caller's transaction. Returns `{:ok, job}` (duplicates flagged)."
   @spec insert(term(), Belay.instance(), Belay.buildable()) :: {:ok, Job.t()}
   def insert(conn_or_repo, name, {Belay.Worker, _worker, _input, _opts} = buildable) do
-    case insert_all(conn_or_repo, name, [buildable]) do
-      [job] ->
-        {:ok, job}
+    config = Config.fetch!(name)
+
+    # Built once and reused for the dedupe lookup. Rebuilding here re-read the
+    # clock, and a `unique: [within: n]` key embeds its time bucket — so a
+    # window boundary crossing between the INSERT and the rebuild produced a
+    # key that never conflicted with anything, no row came back, and the
+    # match failed inside the caller's business transaction.
+    [row] = build_rows(config, [buildable])
+
+    case do_insert_all(conn_or_repo, config, [row]) do
+      [job] -> {:ok, job}
+      [] -> {:ok, fetch_deduped!(conn_or_repo, row)}
+    end
+  end
+
+  defp fetch_deduped!(conn_or_repo, row) do
+    {sql, params} = dedupe_query(row)
+
+    %{rows: rows, columns: columns} = exec(conn_or_repo, sql, params)
+
+    case Postgres.decode_jobs(rows, columns) do
+      [existing] ->
+        %{existing | duplicate?: true}
 
       [] ->
-        # Deduped by a unique key — return the existing holder.
-        config = Config.fetch!(name)
-        row = build_rows(config, [buildable]) |> hd()
-
-        %{rows: rows, columns: columns} =
-          exec(
-            conn_or_repo,
-            "SELECT * FROM belay_jobs WHERE unique_key = $1 ORDER BY id DESC LIMIT 1",
-            [row.unique_key]
-          )
-
-        [existing] = Postgres.decode_jobs(rows, columns)
-
-        {:ok, %{existing | duplicate?: true}}
+        raise RuntimeError,
+              "Belay.Txn.insert/3: the insert was deduped but the existing row could not " <>
+                "be found (unique_key: #{inspect(row.unique_key)}, " <>
+                "cron: #{inspect(row.cron_name)})"
     end
+  end
+
+  defp dedupe_query(%{unique_key: key}) when is_binary(key) do
+    {"SELECT * FROM belay_jobs WHERE unique_key = $1 ORDER BY id DESC LIMIT 1", [key]}
+  end
+
+  # A row with no unique key can still be deduped, by the (cron_name,
+  # cron_slot) constraint. `unique_key = NULL` matches nothing, so that case
+  # needs its own lookup rather than an empty result and a match error.
+  defp dedupe_query(%{cron_name: cron_name, cron_slot: slot}) when is_binary(cron_name) do
+    {"SELECT * FROM belay_jobs WHERE cron_name = $1 AND cron_slot = $2 LIMIT 1",
+     [cron_name, slot]}
   end
 
   @doc "Insert many jobs in the caller's transaction. Returns inserted jobs (dedupes skipped)."
@@ -68,11 +90,14 @@ defmodule Belay.Txn do
   def insert_all(conn_or_repo, name, buildables) when is_list(buildables) do
     config = Config.fetch!(name)
 
+    do_insert_all(conn_or_repo, config, build_rows(config, buildables))
+  end
+
+  defp do_insert_all(conn_or_repo, config, rows) do
     unless elem(config.storage, 0) == Postgres do
       raise ArgumentError, "Belay.Txn requires the :postgres storage adapter"
     end
 
-    rows = build_rows(config, buildables)
     {sql, params} = Postgres.build_insert(rows)
 
     %{rows: returned, columns: columns} = exec(conn_or_repo, sql, params)

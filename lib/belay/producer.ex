@@ -356,7 +356,7 @@ defmodule Belay.LeaseKeeper do
 
       {:ok, renewed} = storage.renew_leases(ref, ids, config.node_id, until)
 
-      lost = ids -- renewed
+      lost = lost_ids(ids, renewed)
 
       for {pid, id} <- entries, id in lost do
         Logger.warning("[belay] lost lease for job #{id}; killing local executor")
@@ -376,10 +376,96 @@ defmodule Belay.LeaseKeeper do
       {:noreply, schedule(config)}
   end
 
+  @doc false
+  # One node can host two executors for the same job id — a zombie from a
+  # reclaimed attempt alongside the fresh one, reachable after a storage
+  # outage. The storage reports that id renewed once (there is only one row),
+  # so a plain `ids -- renewed` leaves the duplicate looking lost and the
+  # caller kills *both* pids, including the executor that actually holds the
+  # lease. When the id did renew, killing neither is safe: the zombie's ack
+  # is rejected by the attempt fence anyway.
+  def lost_ids(ids, renewed), do: Enum.uniq(ids) -- renewed
+
   defp schedule(config) do
     Process.send_after(self(), :renew, max(div(config.lease_ttl, 3), 250))
 
     config
+  end
+end
+
+defmodule Belay.Drainer do
+  @moduledoc false
+
+  # Gives running jobs their `shutdown_grace` on the way down.
+  #
+  # Supervisor children stop in reverse start order, and this one is started
+  # immediately after the executor Task.Supervisor — so by the time it
+  # terminates the producers are already gone (nothing new is being claimed)
+  # while the in-flight executors are still alive. It waits for them here,
+  # which is the only place in the tree where that wait means anything.
+  #
+  # Without it every running job was killed mid-step on every deploy, then
+  # sat leased until its lease expired, was reclaimed as "lease_expired", and
+  # burned an attempt — the exact behaviour the option promises to prevent.
+
+  use GenServer
+
+  require Logger
+
+  @poll_ms 50
+
+  def child_spec(config) do
+    %{
+      id: __MODULE__,
+      start: {__MODULE__, :start_link, [config]},
+      # The supervisor has to outwait our own drain or it brutal-kills us
+      # partway through.
+      shutdown: config.shutdown_grace + 1_000
+    }
+  end
+
+  def start_link(config), do: GenServer.start_link(__MODULE__, config)
+
+  @impl GenServer
+  def init(config) do
+    Process.flag(:trap_exit, true)
+
+    {:ok, config}
+  end
+
+  @impl GenServer
+  def terminate(_reason, config) do
+    deadline = System.monotonic_time(:millisecond) + config.shutdown_grace
+
+    drain(config, deadline)
+  end
+
+  defp drain(config, deadline) do
+    case running(config) do
+      0 ->
+        :ok
+
+      count ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          Logger.warning(
+            "[belay] shutdown grace expired with #{count} job(s) still running; " <>
+              "they will be reclaimed after their lease expires"
+          )
+
+          :ok
+        else
+          Process.sleep(@poll_ms)
+
+          drain(config, deadline)
+        end
+    end
+  end
+
+  defp running(config) do
+    config.name |> Belay.run_registry() |> Registry.lookup(:running) |> length()
+  rescue
+    # The registry is gone (or was never there) — nothing to wait for.
+    ArgumentError -> 0
   end
 end
 

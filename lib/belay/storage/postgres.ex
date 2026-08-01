@@ -537,10 +537,19 @@ defmodule Belay.Storage.Postgres do
     # and the delivery's wake UPDATE finds it awaiting. No lost wake-ups.
     updated =
       with {:await, scope, name, _deadline} <- outcome do
-        q!(conn, "SELECT pg_advisory_xact_lock(hashtext($1))", ["belay_sig:" <> scope])
+        # Lock every scope this park can be woken by, not just the one it
+        # parks on: a delivery to a secondary scope (the job's workflow, say)
+        # takes only its own lock, so without this the park and the delivery
+        # never serialize and the wake is lost. Sorted, so two concurrent
+        # parks always acquire in the same order and cannot deadlock.
+        scopes = Logic.await_scopes(job, scope)
 
-        case q!(conn, "SELECT 1 FROM belay_signals WHERE scope = $1 AND name = $2", [
-               scope,
+        for s <- Enum.sort(scopes) do
+          q!(conn, "SELECT pg_advisory_xact_lock(hashtext($1))", ["belay_sig:" <> s])
+        end
+
+        case q!(conn, "SELECT 1 FROM belay_signals WHERE scope = ANY($1) AND name = $2", [
+               scopes,
                name
              ]) do
           %{rows: [_ | _]} ->
@@ -894,7 +903,7 @@ defmodule Belay.Storage.Postgres do
         ref,
         """
         SELECT seq, name, value, usd_micros, tokens, inserted_at
-        FROM belay_steps WHERE job_id = $1 ORDER BY seq
+        FROM belay_steps WHERE job_id = $1 ORDER BY seq, name
         """,
         [job_id]
       )
@@ -911,19 +920,32 @@ defmodule Belay.Storage.Postgres do
 
   @impl Belay.Storage
   def append_event(ref, job_id, payload, now) do
-    %{rows: [[seq]]} =
-      q!(
-        ref,
-        """
-        INSERT INTO belay_events (job_id, seq, payload, inserted_at)
-        VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM belay_events WHERE job_id = $1),
-                $2, $3)
-        RETURNING seq
-        """,
-        [job_id, payload, now]
-      )
+    # `seq` is MAX+1 over a table keyed by (job_id, seq), so two writers for
+    # the same job can read the same maximum and collide on insert. That
+    # pairing is not hypothetical: a reclaimed job's zombie executor running
+    # alongside the live attempt is exactly the at-least-once window the
+    # engine documents, and the collision was raised *through* whichever
+    # execution lost the race — failing a run that did nothing wrong.
+    #
+    # An advisory lock keyed on the job serializes only same-job emits, and
+    # unlike retrying it is not probabilistic: it holds at any concurrency.
+    Postgrex.transaction(ref, fn conn ->
+      q!(conn, "SELECT pg_advisory_xact_lock(hashtext($1))", ["belay_evt:#{job_id}"])
 
-    {:ok, seq}
+      %{rows: [[seq]]} =
+        q!(
+          conn,
+          """
+          INSERT INTO belay_events (job_id, seq, payload, inserted_at)
+          VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM belay_events WHERE job_id = $1),
+                  $2, $3)
+          RETURNING seq
+          """,
+          [job_id, payload, now]
+        )
+
+      seq
+    end)
   end
 
   @impl Belay.Storage
@@ -945,9 +967,18 @@ defmodule Belay.Storage.Postgres do
 
   @impl Belay.Storage
   def get_signal(ref, scopes, name) do
+    # `scopes` is a priority list (custom, then job, then workflow). Without
+    # the ORDER BY, a name present in more than one scope returned whichever
+    # row the planner happened to reach first — non-deterministic across
+    # plans and replicas, and divergent from the Memory adapter.
     case q!(
            ref,
-           "SELECT payload FROM belay_signals WHERE scope = ANY($1) AND name = $2 LIMIT 1",
+           """
+           SELECT payload FROM belay_signals
+           WHERE scope = ANY($1::text[]) AND name = $2
+           ORDER BY array_position($1::text[], scope)
+           LIMIT 1
+           """,
            [scopes, name]
          ) do
       %{rows: [[payload]]} -> {:ok, payload || %{}}
@@ -977,20 +1008,29 @@ defmodule Belay.Storage.Postgres do
       [scope, name, payload, now]
     )
 
+    # The SQL twin of Logic.woken_by?/2: a parked job wakes on the scope it
+    # parked on, on its own job scope, or on its workflow's scope — the same
+    # set Runner.await/3 reads before parking.
     %{rows: rows, columns: columns} =
       q!(
         conn,
         """
         UPDATE belay_jobs
         SET state = 'ready', ready_at = $3, await_scope = NULL, await_name = NULL
-        WHERE state = 'awaiting' AND await_scope = $1 AND await_name = $2
+        WHERE state = 'awaiting' AND await_name = $2
+          AND (await_scope = $1
+               OR $1 = 'job:' || id::text
+               OR ($4::text IS NOT NULL AND workflow_id = $4))
         RETURNING *
         """,
-        [scope, name, now]
+        [scope, name, now, workflow_scope_id(scope)]
       )
 
     decode_jobs(rows, columns)
   end
+
+  defp workflow_scope_id("wf:" <> id), do: id
+  defp workflow_scope_id(_scope), do: nil
 
   @impl Belay.Storage
   def clear_signal(ref, scope, name) do

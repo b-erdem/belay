@@ -303,7 +303,11 @@ defmodule Belay.Storage.Memory do
         # running couldn't wake it; if it exists now, park-and-wake atomically.
         updated =
           with {:await, scope, name, _deadline} <- outcome,
-               true <- Map.has_key?(state.signals, {scope, name}) do
+               true <-
+                 Enum.any?(
+                   Logic.await_scopes(current, scope),
+                   &Map.has_key?(state.signals, {&1, name})
+                 ) do
             %{updated | state: "ready", ready_at: now, await_scope: nil, await_name: nil}
           else
             _ -> updated
@@ -712,7 +716,7 @@ defmodule Belay.Storage.Memory do
       state.jobs
       |> Map.values()
       |> Enum.filter(
-        &(&1.state == "awaiting" and &1.await_scope == scope and &1.await_name == name)
+        &(&1.state == "awaiting" and &1.await_name == name and Logic.woken_by?(&1, scope))
       )
       |> Enum.map(fn job ->
         %{job | state: "ready", ready_at: now, await_scope: nil, await_name: nil}

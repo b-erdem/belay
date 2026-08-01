@@ -94,7 +94,7 @@ defmodule V do
 
   # Immediate for parked states, cooperative (:requested) for running.
   def cancel(%{name: name}, id) do
-    {:ok, status} = Belay.cancel(name, id)
+    {:ok, status} = Belay.cancel_job(name, id)
     emit(%{event: "action", kind: "cancel", job: id, status: status})
   end
 
@@ -203,7 +203,7 @@ defmodule V.SelfCancel do
 
     # An external cancel arriving while the job is mid-run: cooperative,
     # honored at the next step boundary.
-    {:ok, :requested} = Belay.cancel(instance, ctx.job.id)
+    {:ok, :requested} = Belay.cancel_job(instance, ctx.job.id)
     V.emit(%{event: "action", kind: "cancel", job: ctx.job.id, status: :requested})
 
     Belay.step(ctx, "s2", fn -> V.exec(ctx, "s2") && 2 end)

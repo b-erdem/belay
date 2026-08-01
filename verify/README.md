@@ -8,6 +8,8 @@ model that pretends to cover the whole engine:
 - `attempt_fence/` isolates the zombie-worker ack race.
 - `wake_protocol/` explores the parent/child wake race under controlled
   concurrent schedules.
+- `signal_scopes/` explores which scopes a delivered signal must match to wake
+  a parked job, and why the park has to lock all of them.
 - `traces/` are deterministic executions of the real Memory adapter and
   runner. Attest mechanically replays every event through `Spec.TraceMatch`.
 

@@ -25,7 +25,8 @@ defmodule Belay.Config do
             retention: %{},
             signal_ttl: 604_800,
             encryption: nil,
-            dynamic_sync: 5_000
+            dynamic_sync: 5_000,
+            max_result_bytes: nil
 
   @type t :: %__MODULE__{}
 
@@ -52,7 +53,8 @@ defmodule Belay.Config do
       retention: normalize_retention(Keyword.get(opts, :retention, [])),
       signal_ttl: Keyword.get(opts, :signal_ttl, 604_800),
       encryption: normalize_encryption(Keyword.get(opts, :encryption)),
-      dynamic_sync: Keyword.get(opts, :dynamic_sync, 5_000)
+      dynamic_sync: Keyword.get(opts, :dynamic_sync, 5_000),
+      max_result_bytes: Keyword.get(opts, :max_result_bytes)
     }
   end
 
@@ -82,9 +84,16 @@ defmodule Belay.Config do
       key when is_binary(key) and byte_size(key) == 32 ->
         key
 
-      other ->
+      other when is_binary(other) ->
         raise ArgumentError,
-              "encryption key must be a 32-byte binary, got: #{byte_size(to_string(other))} bytes"
+              "encryption key must be a 32-byte binary, got #{byte_size(other)} bytes"
+
+      other ->
+        # `to_string/1` on the common mistakes here — {:ok, key}, a map, nil —
+        # raises Protocol.UndefinedError and hides the actual problem behind a
+        # protocol error, on the very first insert of an encrypted job.
+        raise ArgumentError,
+              "encryption key must be a 32-byte binary, got: #{inspect(other)}"
     end
   end
 
