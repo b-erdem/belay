@@ -623,27 +623,39 @@ defmodule Belay.HardeningTest do
 
       # Pre-fix these raised out of String.to_integer into the 500 handler,
       # which then echoed the exception text back to the caller.
-      assert {200, _} = raw_request(port, "GET", "/api/jobs?limit=abc", "localhost:#{port}")
+      assert {400, _} = raw_request(port, "GET", "/api/jobs?limit=abc", "localhost:#{port}")
       assert {400, _} = raw_request(port, "GET", "/api/jobs/notanumber", "localhost:#{port}")
     end
 
-    test "an unbounded limit is clamped" do
+    test "an out-of-range limit is refused, not silently clamped" do
       %{name: name} = start_belay!()
 
       for n <- 1..12, do: {:ok, _} = Belay.insert(name, Echo.new(%{"n" => n}))
 
       port = start_dash!(name, [])
 
-      assert {200, body} =
+      # Quietly returning 500 rows to a caller that asked for more would be a
+      # data-loss bug in whatever is reading this endpoint, so it is an error.
+      assert {400, body} =
                raw_request(port, "GET", "/api/jobs?limit=100000000", "localhost:#{port}")
 
-      assert %{"jobs" => jobs} = Jason.decode!(body)
-      assert length(jobs) <= 500
+      assert Jason.decode!(body)["error"] =~ "between 1 and"
 
       # A negative limit is a SQL error on Postgres, so pre-fix this was a 500
       # that echoed the database's own message back to the caller.
-      assert {200, body} = raw_request(port, "GET", "/api/jobs?limit=-5", "localhost:#{port}")
-      assert %{"jobs" => [_ | _]} = Jason.decode!(body)
+      assert {400, _} = raw_request(port, "GET", "/api/jobs?limit=-5", "localhost:#{port}")
+
+      # In-range limits are untouched.
+      assert {200, body} = raw_request(port, "GET", "/api/jobs?limit=5", "localhost:#{port}")
+      assert length(Jason.decode!(body)["jobs"]) == 5
+    end
+
+    test "a rejected host says how to allow it" do
+      %{name: name} = start_belay!()
+      port = start_dash!(name, [])
+
+      assert {403, body} = raw_request(port, "GET", "/api/overview", "belay.local:#{port}")
+      assert Jason.decode!(body)["detail"] =~ "allowed_hosts"
     end
   end
 

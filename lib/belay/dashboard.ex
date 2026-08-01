@@ -289,7 +289,12 @@ defmodule Belay.Dashboard do
   defp respond(socket, state, method, route, query, headers, body) do
     cond do
       not allowed_host?(state, headers) ->
-        send_json(socket, 403, %{"error" => "host not allowed"})
+        send_json(socket, 403, %{
+          "error" => "host not allowed",
+          "detail" =>
+            "this dashboard only answers to #{Enum.join(state.allowed_hosts, ", ")}; " <>
+              "set :allowed_hosts to serve another Host header"
+        })
 
       not authorized_request?(state, method, query, headers) ->
         send_json(socket, 401, %{"error" => "unauthorized"})
@@ -415,24 +420,14 @@ defmodule Belay.Dashboard do
   end
 
   defp handle(:GET, "/api/jobs", query, _body, state) do
-    filters =
-      query
-      |> Map.take(["queue", "state", "workflow_id", "limit", "before_id", "parent_id"])
-      |> Enum.reduce(%{}, fn
-        {key, value}, acc when key in ["limit", "before_id", "parent_id"] ->
-          # Unparseable numerics drop their filter rather than raising into
-          # the 500 handler.
-          case Integer.parse(value) do
-            {number, ""} -> Map.put(acc, String.to_existing_atom(key), number)
-            _ -> acc
-          end
+    case list_filters(query) do
+      {:ok, filters} ->
+        {200,
+         %{"jobs" => state.belay |> Belay.list_jobs(filters) |> Enum.map(&View.job_summary/1)}}
 
-        {key, value}, acc ->
-          Map.put(acc, String.to_existing_atom(key), value)
-      end)
-      |> Map.update(:limit, @default_list_limit, &clamp_limit/1)
-
-    {200, %{"jobs" => state.belay |> Belay.list_jobs(filters) |> Enum.map(&View.job_summary/1)}}
+      {:error, message} ->
+        {400, %{"error" => message}}
+    end
   end
 
   defp handle(:GET, "/api/jobs/" <> id, query, body, state) do
@@ -497,6 +492,38 @@ defmodule Belay.Dashboard do
     end
   end
 
+  # Bad parameters are refused, not repaired. An out-of-range limit used to be
+  # unbounded; quietly clamping it instead would hand a caller fewer rows than
+  # it asked for with no indication, which is a data-loss bug in whatever is
+  # reading this endpoint.
+  defp list_filters(query) do
+    query
+    |> Map.take(["queue", "state", "workflow_id", "limit", "before_id", "parent_id"])
+    |> Enum.reduce_while({:ok, %{limit: @default_list_limit}}, fn {key, value}, {:ok, acc} ->
+      case filter_value(key, value) do
+        {:ok, parsed} -> {:cont, {:ok, Map.put(acc, String.to_existing_atom(key), parsed)}}
+        {:error, message} -> {:halt, {:error, message}}
+      end
+    end)
+  end
+
+  defp filter_value("limit", value) do
+    case Integer.parse(value) do
+      {number, ""} when number >= 1 and number <= @max_list_limit -> {:ok, number}
+      {_number, ""} -> {:error, "limit must be between 1 and #{@max_list_limit}"}
+      _ -> {:error, "limit must be an integer"}
+    end
+  end
+
+  defp filter_value(key, value) when key in ["before_id", "parent_id"] do
+    case Integer.parse(value) do
+      {number, ""} -> {:ok, number}
+      _ -> {:error, "#{key} must be an integer"}
+    end
+  end
+
+  defp filter_value(_key, value), do: {:ok, value}
+
   # Path ids come straight off the wire: a non-numeric one is a client error,
   # not an internal one.
   defp with_job_id(raw, fun) do
@@ -505,9 +532,6 @@ defmodule Belay.Dashboard do
       _ -> {400, %{"error" => "invalid job id"}}
     end
   end
-
-  defp clamp_limit(limit) when is_integer(limit), do: limit |> max(1) |> min(@max_list_limit)
-  defp clamp_limit(_limit), do: @default_list_limit
 
   defp mutate(state, "retry", id, params) do
     with :ok <- authorize_mutation(state, "retry_job", Map.put(params, "id", id)) do
