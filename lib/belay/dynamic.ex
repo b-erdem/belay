@@ -93,9 +93,34 @@ defmodule Belay.Queues do
         {"partition", [to_string(source), key]}
 
       {key, value} ->
-        {to_string(key), value}
+        {to_string(key), encode_value(value)}
     end)
   end
+
+  # Cron rows carry arbitrary `Belay.insert/2` options, and several of those
+  # are themselves keyword lists (`budget: [usd: 1.0]`,
+  # `unique: [key: k, within: n]`). Passed through raw, their 2-tuples reach
+  # the JSON encoder — which the Memory adapter never invokes and Postgres
+  # always does, so the same call worked in tests and raised in production.
+  # A marker keeps them round-trippable; every shape that encoded correctly
+  # before still encodes byte-identically, so existing rows keep decoding.
+  defp encode_value(value) when is_list(value) do
+    if value != [] and Keyword.keyword?(value) do
+      %{"$kw" => Map.new(value, fn {k, v} -> {to_string(k), encode_nested(v)} end)}
+    else
+      value
+    end
+  end
+
+  defp encode_value(value), do: value
+
+  # Inside a marked keyword list, atoms have to survive too: `scope: :always`
+  # decoded as the string "always" silently changes the uniqueness mode.
+  defp encode_nested(value) when is_atom(value) and value not in [true, false, nil] do
+    %{"$atom" => to_string(value)}
+  end
+
+  defp encode_nested(value), do: encode_value(value)
 
   @doc false
   @spec decode_opts(map()) :: keyword()
@@ -111,9 +136,16 @@ defmodule Belay.Queues do
         {:partition, {String.to_existing_atom(source), key}}
 
       {key, value} ->
-        {String.to_existing_atom(key), value}
+        {String.to_existing_atom(key), decode_value(value)}
     end)
   end
+
+  defp decode_value(%{"$kw" => keywords}) do
+    Enum.map(keywords, fn {key, value} -> {String.to_existing_atom(key), decode_value(value)} end)
+  end
+
+  defp decode_value(%{"$atom" => name}), do: String.to_existing_atom(name)
+  defp decode_value(value), do: value
 end
 
 defmodule Belay.Crons do
@@ -141,6 +173,11 @@ defmodule Belay.Crons do
     {storage, ref} = config.storage_ref
 
     _validated = CronExpr.parse!(expression)
+
+    unless belay_worker?(worker) do
+      raise ArgumentError,
+            "#{inspect(worker)} is not a Belay worker (it must `use Belay.Worker`)"
+    end
 
     entry = %{
       name: to_string(cron_name),
@@ -231,9 +268,20 @@ defmodule Belay.Crons do
   defp resolve_worker(kind) do
     module = String.to_existing_atom("Elixir." <> kind)
 
-    if Code.ensure_loaded?(module), do: {:ok, module}, else: :error
+    if belay_worker?(module), do: {:ok, module}, else: :error
   rescue
     ArgumentError -> :error
+  end
+
+  # Merely existing is not enough. The scheduler calls
+  # `worker.__belay_defaults__()` while building a tick's rows, so a loaded
+  # non-worker module (`Enum`, say) raises there instead — inside the
+  # comprehension, before anything is inserted — and the tick's blanket
+  # rescue then skips *every* cron, on every node, from that point on.
+  @doc false
+  def belay_worker?(module) do
+    is_atom(module) and Code.ensure_loaded?(module) and
+      function_exported?(module, :__belay_defaults__, 0)
   end
 end
 
@@ -280,7 +328,16 @@ defmodule Belay.QueueSync do
         state
 
       dynamic ->
-        desired = Map.merge(state.desired_static, dynamic)
+        # Manual queues get no producer — they are claimed only through
+        # Belay.Testing.drain or an operator's own drain. init/1 filters the
+        # static side; the merge has to filter the dynamic side too, and
+        # after merging, so a dynamic `manual: true` can also convert a
+        # static queue and stop its running producer.
+        desired =
+          state.desired_static
+          |> Map.merge(dynamic)
+          |> Map.reject(fn {_queue, spec} -> spec.manual end)
+
         apply_diff(state, desired)
     end
   end

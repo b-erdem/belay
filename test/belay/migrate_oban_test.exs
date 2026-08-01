@@ -122,5 +122,37 @@ if Application.get_env(:belay, :test_storage) == :postgres do
 
       assert %{migrated: 4} = Migrate.execute(conn, report)
     end
+
+    test "meta and tags carry over when the source table has them", %{conn: conn, name: name} do
+      # Oban 2.x shape. The fixture above is deliberately the older one, so
+      # both paths stay covered.
+      Postgrex.query!(conn, "ALTER TABLE oban_jobs ADD COLUMN meta jsonb DEFAULT '{}'", [])
+      Postgrex.query!(conn, "ALTER TABLE oban_jobs ADD COLUMN tags text[] DEFAULT '{}'", [])
+
+      Postgrex.query!(
+        conn,
+        """
+        INSERT INTO oban_jobs (state, queue, worker, args, meta, tags)
+        VALUES ('available', 'q1', 'Belay.MigrateObanTest.PortedWorker', '{}',
+                '{"tenant": "acme", "trace": "abc"}', ARRAY['nightly','billing'])
+        """,
+        []
+      )
+
+      report = Migrate.analyze(conn)
+
+      assert %{migrated: n} = Migrate.execute(conn, report)
+      assert n >= 1
+
+      # Migrated rows keep their original Oban queue, so list everything.
+      migrated = Belay.list_jobs(name, limit: 100)
+
+      carried = Enum.find(migrated, fn job -> job.meta["tenant"] == "acme" end)
+
+      assert carried, "application data in oban meta must not be dropped"
+      assert carried.meta["trace"] == "abc"
+      assert carried.meta["oban_tags"] == ["nightly", "billing"]
+      assert carried.meta["migrated_from_oban_id"]
+    end
   end
 end

@@ -8,9 +8,18 @@ defmodule Belay.Testing do
   alias Belay.{Config, Runner}
 
   @doc """
-  Drain a queue synchronously. Returns counts by terminal outcome, e.g.
-  `%{succeeded: 3, failed: 1}`. Only claims jobs that are due at the current
+  Drain a queue synchronously. Only claims jobs that are due at the current
   clock time — advance a `Belay.Clock.Sim` to reach scheduled work.
+
+  Returns counts of **executions** by the state each one left its job in, not
+  counts of jobs:
+
+      %{succeeded: 3, failed: 1}
+
+  A job that fails and then succeeds inside the same drain therefore appears
+  twice — once under `:ready` (the retry) and once under `:succeeded`. Parked
+  jobs count under `:awaiting`, snoozes and retries under `:ready`, and an
+  execution whose ack lost the attempt fence under `:stale`.
   """
   @spec drain(Belay.instance(), atom() | String.t(), keyword()) ::
           %{optional(atom()) => non_neg_integer()}

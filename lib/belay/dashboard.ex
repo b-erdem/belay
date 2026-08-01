@@ -24,10 +24,22 @@ defmodule Belay.Dashboard do
       requests so browser `EventSource` can authenticate)
     * `:authorizer` — gates the mutating endpoints exactly like the MCP
       server's authorizer: `authorize(tool, args) -> :ok | {:error, msg}`
+    * `:allowed_hosts` — the `Host` values this dashboard will answer to.
+      Defaults to the loopback names when bound to loopback (the default),
+      and to `:any` otherwise, since a proxied deployment is addressed by the
+      proxy's name. Set it explicitly (`["belay.internal"]`) when you bind
+      beyond loopback; `:any` disables the check.
 
   Mutations are disabled by default. Configure either `:token` or
   `:authorizer` to enable them. Mutating requests must use JSON and, when an
   `Origin` header is present, it must match the request's `Host` header.
+
+  > #### Host checking {: .info}
+  >
+  > Comparing `Origin` to `Host` cannot tell a genuine localhost request from
+  > a DNS-rebinding one, because an attacker-controlled name pointed at
+  > 127.0.0.1 satisfies both sides. `:allowed_hosts` is what actually pins the
+  > dashboard to the names you expect.
 
   The server speaks plain HTTP/1.1 over `gen_tcp` with Erlang's built-in
   request parsing; live updates stream over SSE. It is an operator tool:
@@ -44,6 +56,8 @@ defmodule Belay.Dashboard do
   @max_body_bytes 1_048_576
   @max_header_bytes 65_536
   @max_headers 100
+  @default_list_limit 50
+  @max_list_limit 500
 
   # -- Lifecycle ----------------------------------------------------------------
 
@@ -84,7 +98,8 @@ defmodule Belay.Dashboard do
       port: actual_port,
       belay: belay,
       token: Keyword.get(opts, :token),
-      authorizer: Keyword.get(opts, :authorizer)
+      authorizer: Keyword.get(opts, :authorizer),
+      allowed_hosts: normalize_allowed_hosts(Keyword.get(opts, :allowed_hosts), bind)
     }
 
     server = self()
@@ -98,6 +113,53 @@ defmodule Belay.Dashboard do
 
   @impl GenServer
   def handle_call(:port, _from, state), do: {:reply, state.port, state}
+
+  @loopback_hosts ~w(localhost 127.0.0.1 [::1] ::1)
+
+  # Comparing Origin against the request's own Host proves only that the two
+  # agree — it never establishes *which* host was asked for. An attacker who
+  # points a name they control at 127.0.0.1 (DNS rebinding) satisfies that
+  # check, and the browser then treats the response as same-origin and hands
+  # the body to their script: every job input, result, and step value.
+  #
+  # A loopback-bound dashboard can only legitimately be addressed as
+  # localhost, so pinning the allowlist there closes the attack and changes
+  # nothing for anyone. Any other bind is the documented "behind a proxy you
+  # trust" deployment, where Host is the proxy's own name — those stay open
+  # unless the operator names their hosts explicitly.
+  defp normalize_allowed_hosts(:any, _bind), do: :any
+
+  defp normalize_allowed_hosts(nil, bind)
+       when bind in [{127, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 0, 1}] do
+    @loopback_hosts
+  end
+
+  defp normalize_allowed_hosts(nil, :loopback), do: @loopback_hosts
+  defp normalize_allowed_hosts(nil, _bind), do: :any
+
+  defp normalize_allowed_hosts(hosts, _bind) when is_list(hosts) do
+    Enum.map(hosts, &String.downcase/1)
+  end
+
+  defp allowed_host?(%{allowed_hosts: :any}, _headers), do: true
+
+  defp allowed_host?(%{allowed_hosts: allowed}, headers) do
+    case Map.get(headers, "host") do
+      nil -> false
+      host -> String.downcase(strip_port(host)) in allowed
+    end
+  end
+
+  defp strip_port("[" <> rest) do
+    case String.split(rest, "]", parts: 2) do
+      [host, _port] -> "[" <> host <> "]"
+      _ -> "[" <> rest
+    end
+  end
+
+  defp strip_port(host) do
+    host |> String.split(":", parts: 2) |> hd()
+  end
 
   defp accept_loop(listen, server, state) do
     case :gen_tcp.accept(listen) do
@@ -226,6 +288,14 @@ defmodule Belay.Dashboard do
 
   defp respond(socket, state, method, route, query, headers, body) do
     cond do
+      not allowed_host?(state, headers) ->
+        send_json(socket, 403, %{
+          "error" => "host not allowed",
+          "detail" =>
+            "this dashboard only answers to #{Enum.join(state.allowed_hosts, ", ")}; " <>
+              "set :allowed_hosts to serve another Host header"
+        })
+
       not authorized_request?(state, method, query, headers) ->
         send_json(socket, 401, %{"error" => "unauthorized"})
 
@@ -251,9 +321,14 @@ defmodule Belay.Dashboard do
     end
   rescue
     error ->
-      Logger.warning("[belay] dashboard request failed: #{Exception.message(error)}")
+      # The message stays in the log, where the operator can read it, and out
+      # of the response, where a Postgrex error would spell out SQL state,
+      # table and column names, and a decode error a fragment of stored data.
+      ref = 4 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
 
-      send_json(socket, 500, %{"error" => Exception.message(error)})
+      Logger.warning("[belay] dashboard request failed (ref #{ref}): #{Exception.message(error)}")
+
+      send_json(socket, 500, %{"error" => "internal error", "ref" => ref})
   end
 
   defp authorized_request?(%{token: nil}, _method, _query, _headers), do: true
@@ -345,23 +420,60 @@ defmodule Belay.Dashboard do
   end
 
   defp handle(:GET, "/api/jobs", query, _body, state) do
-    filters =
-      query
-      |> Map.take(["queue", "state", "workflow_id", "limit", "before_id", "parent_id"])
-      |> Map.new(fn
-        {key, value} when key in ["limit", "before_id", "parent_id"] ->
-          {String.to_existing_atom(key), String.to_integer(value)}
+    case list_filters(query) do
+      {:ok, filters} ->
+        {200,
+         %{"jobs" => state.belay |> Belay.list_jobs(filters) |> Enum.map(&View.job_summary/1)}}
 
-        {key, value} ->
-          {String.to_existing_atom(key), value}
-      end)
-
-    {200, %{"jobs" => state.belay |> Belay.list_jobs(filters) |> Enum.map(&View.job_summary/1)}}
+      {:error, message} ->
+        {400, %{"error" => message}}
+    end
   end
 
-  defp handle(:GET, "/api/jobs/" <> id, _query, _body, state) do
-    id = String.to_integer(id)
+  defp handle(:GET, "/api/jobs/" <> id, query, body, state) do
+    with_job_id(id, fn id -> job_detail(id, query, body, state) end)
+  end
 
+  defp handle(:GET, "/api/workflows/" <> workflow_id, _query, _body, state) do
+    jobs = Belay.Workflow.jobs(state.belay, workflow_id)
+
+    {200,
+     %{
+       "workflow_id" => workflow_id,
+       "jobs" => Enum.map(jobs, &View.job_summary/1),
+       "done" => jobs != [] and Enum.all?(jobs, &Belay.Job.terminal?/1)
+     }}
+  end
+
+  defp handle(:POST, "/api/jobs/" <> rest, _query, body, state) do
+    case String.split(rest, "/", parts: 2) do
+      [id, action] when action in ["retry", "cancel", "steer"] ->
+        with_job_id(id, &mutate(state, action, &1, decode_body(body)))
+
+      _ ->
+        {404, %{"error" => "unknown action"}}
+    end
+  end
+
+  defp handle(:POST, "/api/signals", _query, body, state) do
+    case decode_body(body) do
+      %{"scope" => scope, "name" => name} = params when is_binary(scope) and is_binary(name) ->
+        with :ok <- authorize_mutation(state, "signal", params) do
+          :ok = Belay.signal(state.belay, scope, name, Map.get(params, "payload", %{}))
+
+          {200, %{"delivered" => true}}
+        end
+
+      _ ->
+        {400, %{"error" => "scope and name are required strings"}}
+    end
+  end
+
+  defp handle(_method, _route, _query, _body, _state) do
+    {404, %{"error" => "not found"}}
+  end
+
+  defp job_detail(id, _query, _body, state) do
     case Belay.get_job(state.belay, id) do
       {:ok, job} ->
         {:ok, steps} = Belay.steps(state.belay, id)
@@ -380,39 +492,45 @@ defmodule Belay.Dashboard do
     end
   end
 
-  defp handle(:GET, "/api/workflows/" <> workflow_id, _query, _body, state) do
-    jobs = Belay.Workflow.jobs(state.belay, workflow_id)
-
-    {200,
-     %{
-       "workflow_id" => workflow_id,
-       "jobs" => Enum.map(jobs, &View.job_summary/1),
-       "done" => jobs != [] and Enum.all?(jobs, &Belay.Job.terminal?/1)
-     }}
+  # Bad parameters are refused, not repaired. An out-of-range limit used to be
+  # unbounded; quietly clamping it instead would hand a caller fewer rows than
+  # it asked for with no indication, which is a data-loss bug in whatever is
+  # reading this endpoint.
+  defp list_filters(query) do
+    query
+    |> Map.take(["queue", "state", "workflow_id", "limit", "before_id", "parent_id"])
+    |> Enum.reduce_while({:ok, %{limit: @default_list_limit}}, fn {key, value}, {:ok, acc} ->
+      case filter_value(key, value) do
+        {:ok, parsed} -> {:cont, {:ok, Map.put(acc, String.to_existing_atom(key), parsed)}}
+        {:error, message} -> {:halt, {:error, message}}
+      end
+    end)
   end
 
-  defp handle(:POST, "/api/jobs/" <> rest, _query, body, state) do
-    case String.split(rest, "/", parts: 2) do
-      [id, action] when action in ["retry", "cancel", "steer"] ->
-        mutate(state, action, String.to_integer(id), decode_body(body))
-
-      _ ->
-        {404, %{"error" => "unknown action"}}
+  defp filter_value("limit", value) do
+    case Integer.parse(value) do
+      {number, ""} when number >= 1 and number <= @max_list_limit -> {:ok, number}
+      {_number, ""} -> {:error, "limit must be between 1 and #{@max_list_limit}"}
+      _ -> {:error, "limit must be an integer"}
     end
   end
 
-  defp handle(:POST, "/api/signals", _query, body, state) do
-    %{"scope" => scope, "name" => name} = params = decode_body(body)
-
-    with :ok <- authorize_mutation(state, "signal", params) do
-      :ok = Belay.signal(state.belay, scope, name, Map.get(params, "payload", %{}))
-
-      {200, %{"delivered" => true}}
+  defp filter_value(key, value) when key in ["before_id", "parent_id"] do
+    case Integer.parse(value) do
+      {number, ""} -> {:ok, number}
+      _ -> {:error, "#{key} must be an integer"}
     end
   end
 
-  defp handle(_method, _route, _query, _body, _state) do
-    {404, %{"error" => "not found"}}
+  defp filter_value(_key, value), do: {:ok, value}
+
+  # Path ids come straight off the wire: a non-numeric one is a client error,
+  # not an internal one.
+  defp with_job_id(raw, fun) do
+    case Integer.parse(raw) do
+      {id, ""} -> fun.(id)
+      _ -> {400, %{"error" => "invalid job id"}}
+    end
   end
 
   defp mutate(state, "retry", id, params) do

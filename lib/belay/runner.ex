@@ -13,12 +13,28 @@ defmodule Belay.Runner do
 
   alias Belay.{Config, Ctx, Job, Worker}
 
+  # Journaled step values are capped hard (a step is replayed from this
+  # binary on every later attempt). Job results share the threshold as a
+  # warning line, and are only rejected when `max_result_bytes` is set —
+  # tightening a shipped default would fail jobs that work today.
+  @max_step_bytes 1024 * 1024
+
   # -- Execution ----------------------------------------------------------------
 
   def execute(%Config{} = config, %Job{} = job) do
     register_running(config, job.id)
 
-    job = maybe_decrypt(config, job)
+    # Decryption must produce an outcome like any other failure. A wrong,
+    # missing, or rotated key raises deterministically; unguarded, that raise
+    # kills the executor without acking, so the job sits leased until the
+    # lease expires, is reclaimed as an opaque "lease_expired", and burns
+    # every attempt with nothing in the journal naming the real cause.
+    {job, decrypt_error} =
+      try do
+        {maybe_decrypt(config, job), nil}
+      catch
+        kind, reason -> {job, {kind, reason, __STACKTRACE__}}
+      end
 
     ctx = %Ctx{job: job, belay: config.name, config: config}
     started = System.monotonic_time()
@@ -29,19 +45,27 @@ defmodule Belay.Runner do
     })
 
     outcome =
-      try do
-        run_worker(Job.worker_module!(job), ctx) |> map_return(config, job)
-      catch
-        :throw, {:belay_control, control} ->
-          control_outcome(control, config, job)
+      if decrypt_error do
+        error_outcome(decrypt_error, config, job)
+      else
+        try do
+          run_worker(Job.worker_module!(job), ctx) |> map_return(config, job)
+        catch
+          :throw, {:belay_control, control} ->
+            control_outcome(control, config, job)
 
-        kind, reason ->
-          error_outcome({kind, reason, __STACKTRACE__}, config, job)
+          kind, reason ->
+            error_outcome({kind, reason, __STACKTRACE__}, config, job)
+        end
       end
 
     {storage, ref} = config.storage_ref
 
-    case storage.ack(ref, job, outcome, Config.now(config)) do
+    result = storage.ack(ref, job, outcome, Config.now(config))
+
+    unregister_running(config)
+
+    case result do
       {:ok, %{job: acked, released: released, cancelled: cancelled}} ->
         :telemetry.execute(
           [:belay, :job, :stop],
@@ -68,9 +92,19 @@ defmodule Belay.Runner do
   def execute_chunk(%Config{} = config, [%Job{} | _] = jobs) do
     Enum.each(jobs, &register_running(config, &1.id))
 
-    jobs = Enum.map(jobs, &maybe_decrypt(config, &1))
-    ctxs = Enum.map(jobs, &%Ctx{job: &1, belay: config.name, config: config})
-    module = Job.worker_module!(hd(jobs))
+    # Per-job decryption, so one undecryptable row fails on its own instead
+    # of taking the whole gathered chunk down unacked (see execute/2).
+    {jobs, decrypt_errors} =
+      Enum.map_reduce(jobs, %{}, fn job, errors ->
+        try do
+          {maybe_decrypt(config, job), errors}
+        catch
+          kind, reason -> {job, Map.put(errors, job.id, {kind, reason, __STACKTRACE__})}
+        end
+      end)
+
+    runnable = Enum.reject(jobs, &Map.has_key?(decrypt_errors, &1.id))
+    ctxs = Enum.map(runnable, &%Ctx{job: &1, belay: config.name, config: config})
     started = System.monotonic_time()
 
     for job <- jobs do
@@ -81,31 +115,47 @@ defmodule Belay.Runner do
     end
 
     outcomes =
-      try do
-        cond do
-          not function_exported?(module, :run_chunk, 1) ->
-            # A config error, not a transient one: fail directly instead of
-            # burning every job's attempts on retries.
-            failure = %{"error" => "#{inspect(module)} declares chunk: but not run_chunk/1"}
-            Map.new(jobs, &{&1.id, {:failed, failure}})
+      if runnable == [] do
+        %{}
+      else
+        try do
+          # Resolved inside the try: an unresolvable `kind` must fail these
+          # jobs through the normal outcome path, not kill the executor.
+          module = Job.worker_module!(hd(runnable))
 
-          true ->
-            with_timeout(module, fn -> module.run_chunk(ctxs) end)
-            |> normalize_chunk(jobs, config)
+          cond do
+            not function_exported?(module, :run_chunk, 1) ->
+              # A config error, not a transient one: fail directly instead of
+              # burning every job's attempts on retries.
+              failure = %{"error" => "#{inspect(module)} declares chunk: but not run_chunk/1"}
+              Map.new(runnable, &{&1.id, {:failed, failure}})
+
+            true ->
+              with_timeout(module, fn -> module.run_chunk(ctxs) end)
+              |> normalize_chunk(runnable, config)
+          end
+        catch
+          # Control throws (budget kill, honored cancel) cannot be attributed
+          # to one job of the chunk — retry them all; per-job conditions
+          # re-assert themselves on the retried singles. Documented tradeoff.
+          :throw, {:belay_control, control} ->
+            error = %{"error" => "chunk aborted by control: #{inspect(control)}"}
+            Map.new(runnable, fn job -> {job.id, map_return({:error, error}, config, job)} end)
+
+          kind, reason ->
+            Map.new(runnable, fn job ->
+              {job.id, error_outcome({kind, reason, __STACKTRACE__}, config, job)}
+            end)
         end
-      catch
-        # Control throws (budget kill, honored cancel) cannot be attributed
-        # to one job of the chunk — retry them all; per-job conditions
-        # re-assert themselves on the retried singles. Documented tradeoff.
-        :throw, {:belay_control, control} ->
-          error = %{"error" => "chunk aborted by control: #{inspect(control)}"}
-          Map.new(jobs, fn job -> {job.id, map_return({:error, error}, config, job)} end)
-
-        kind, reason ->
-          Map.new(jobs, fn job ->
-            {job.id, error_outcome({kind, reason, __STACKTRACE__}, config, job)}
-          end)
       end
+
+    outcomes =
+      Enum.reduce(jobs, outcomes, fn job, acc ->
+        case Map.fetch(decrypt_errors, job.id) do
+          {:ok, error} -> Map.put(acc, job.id, error_outcome(error, config, job))
+          :error -> acc
+        end
+      end)
 
     {storage, ref} = config.storage_ref
 
@@ -132,6 +182,7 @@ defmodule Belay.Runner do
         end
       end)
 
+    unregister_running(config)
     poke_released(config, released)
 
     {:ok, Enum.reverse(acked)}
@@ -144,10 +195,10 @@ defmodule Belay.Runner do
     Map.new(jobs, fn job -> {job.id, map_return({:error, reason}, config, job)} end)
   end
 
-  defp normalize_chunk({:ok, %{} = results}, jobs, _config) do
+  defp normalize_chunk({:ok, %{} = results}, jobs, config) do
     Map.new(jobs, fn job ->
       case Map.fetch(results, job.id) do
-        {:ok, value} -> {job.id, {:succeeded, :erlang.term_to_binary(value)}}
+        {:ok, value} -> {job.id, succeeded(:erlang.term_to_binary(value), config, job)}
         :error -> {job.id, {:succeeded, nil}}
       end
     end)
@@ -212,7 +263,10 @@ defmodule Belay.Runner do
   # -- Return mapping -----------------------------------------------------------
 
   defp map_return(:ok, _config, _job), do: {:succeeded, nil}
-  defp map_return({:ok, value}, _config, _job), do: {:succeeded, :erlang.term_to_binary(value)}
+
+  defp map_return({:ok, value}, config, job) do
+    succeeded(:erlang.term_to_binary(value), config, job)
+  end
 
   defp map_return({:error, reason}, config, job) do
     retry_or_fail(config, job, %{"error" => inspect(reason)})
@@ -228,6 +282,32 @@ defmodule Belay.Runner do
 
   defp map_return(other, config, job) do
     retry_or_fail(config, job, %{"error" => "bad return: #{inspect(other)}"})
+  end
+
+  # Results land in the hot `belay_jobs` row, which every claim decode, list
+  # query, dashboard page, and MCP call drags through — unlike steps, they
+  # had no size guard at all.
+  defp succeeded(bin, config, job) do
+    size = byte_size(bin)
+
+    cond do
+      is_integer(config.max_result_bytes) and size > config.max_result_bytes ->
+        retry_or_fail(config, job, %{
+          "error" => "result is #{size} bytes (max_result_bytes: #{config.max_result_bytes})"
+        })
+
+      size > @max_step_bytes ->
+        Logger.warning(
+          "[belay] job #{job.id} (#{job.kind}) returned a #{size}-byte result; " <>
+            "large results bloat the jobs table — journal bulk data as a step, or set " <>
+            "max_result_bytes: to reject it"
+        )
+
+        {:succeeded, bin}
+
+      true ->
+        {:succeeded, bin}
+    end
   end
 
   defp control_outcome({:await, scope, name, deadline}, _config, _job) do
@@ -279,11 +359,19 @@ defmodule Belay.Runner do
     else
       Worker.default_backoff(job.attempt)
     end
+  rescue
+    # Never let one job's backoff take down its caller. Two callers run
+    # outside any per-job error boundary: the sweeper's reclaim (where a
+    # raise rolls back the whole reclaim transaction and skips every other
+    # maintenance pass, cluster-wide, on every tick) and `retry_or_fail`
+    # inside execute/2's own catch handler (where a raise kills the executor
+    # without acking). A job whose `kind` no longer resolves to a loaded
+    # module — renamed or removed in a deploy, or written by another SDK —
+    # and a worker whose own `backoff/1` raises both land here.
+    _ -> Worker.default_backoff(job.attempt)
   end
 
   # -- Steps --------------------------------------------------------------------
-
-  @max_step_bytes 1024 * 1024
 
   def step(%Ctx{job: job, config: config} = ctx, name, fun, opts) do
     name = to_string(name)
@@ -583,7 +671,11 @@ defmodule Belay.Runner do
     }
   end
 
-  defp signal_scopes(job, opts) do
+  @doc false
+  # The scopes an await *reads*, in priority order. Delivery has to match this
+  # exact set (see `Belay.Storage.Logic.await_scopes/2`), so it is public to
+  # let a property test pin the two together.
+  def signal_scopes(job, opts) do
     base = ["job:#{job.id}"]
     base = if job.workflow_id, do: base ++ ["wf:#{job.workflow_id}"], else: base
 
@@ -605,6 +697,16 @@ defmodule Belay.Runner do
     Registry.register(Belay.run_registry(config.name), :running, job_id)
   rescue
     # Bare Runner.execute calls (drain/tests) may run outside the tree.
+    ArgumentError -> :ok
+  end
+
+  # An executor Task drops its entries by dying, but a caller that runs jobs
+  # in its own process (Belay.Testing.drain) would otherwise accumulate
+  # them — leaving the lease keeper renewing finished jobs and the shutdown
+  # drain waiting on work that is long done.
+  defp unregister_running(config) do
+    Registry.unregister(Belay.run_registry(config.name), :running)
+  rescue
     ArgumentError -> :ok
   end
 

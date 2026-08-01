@@ -146,6 +146,47 @@ defmodule Belay.Test.Awaiter do
   end
 end
 
+defmodule Belay.Test.ScopedAwaiter do
+  @moduledoc false
+
+  # Awaits on an explicit custom scope, which `Runner.await/3` parks on in
+  # preference to the job's own scope.
+  use Belay.Worker, queue: :default, max_attempts: 10
+
+  alias Belay.Ctx
+
+  @impl Belay.Worker
+  def run(%Ctx{job: job} = ctx) do
+    {:ok, Belay.await(ctx, :approval, scope: job.input["scope"])}
+  end
+end
+
+defmodule Belay.Test.AwaitRetry do
+  @moduledoc false
+
+  # Awaits with a deadline and *retries* on timeout, so the next attempt has
+  # to be able to park again.
+  use Belay.Worker, queue: :default, max_attempts: 4
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{job: job} = ctx) do
+    case Belay.await(ctx, :approval, timeout: 60) do
+      {:error, :timeout} ->
+        Events.record({:timed_out, job.attempt})
+
+        {:error, :not_approved_yet}
+
+      payload ->
+        {:ok, payload}
+    end
+  end
+
+  @impl Belay.Worker
+  def backoff(_attempt), do: 1
+end
+
 defmodule Belay.Test.Steered do
   @moduledoc false
   use Belay.Worker, queue: :default, max_attempts: 1
@@ -377,10 +418,68 @@ defmodule Belay.Test.Secret do
   def run(%Ctx{job: job}), do: {:ok, job.input}
 end
 
+defmodule Belay.Test.SlowFinish do
+  @moduledoc false
+
+  # Sleeps long enough to still be running when a shutdown begins, then
+  # records that it finished — so a test can tell "drained" from "killed".
+  use Belay.Worker, queue: :slow, max_attempts: 1
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{job: job}) do
+    Events.record(:slow_started)
+    Process.sleep(job.input["ms"] || 300)
+    Events.record(:slow_finished)
+
+    {:ok, %{"done" => true}}
+  end
+end
+
+defmodule Belay.Test.StepClock do
+  @moduledoc false
+
+  # A clock that jumps forward by a fixed amount after the Nth read, so a
+  # window boundary can be crossed at an exact point inside one function
+  # call — deterministically, with no sleeping.
+  @behaviour Belay.Clock
+
+  def start_link(start, after_reads: reads, jump: jump) do
+    Agent.start_link(fn -> %{now: start, reads: 0, after: reads, jump: jump} end)
+  end
+
+  @doc "Re-arm the clock, so the jump can be aimed at a specific call's reads."
+  def arm(pid, at, after_reads: reads, jump: jump) do
+    Agent.update(pid, fn _ -> %{now: at, reads: 0, after: reads, jump: jump} end)
+  end
+
+  @impl Belay.Clock
+  def now(pid) do
+    Agent.get_and_update(pid, fn state ->
+      now = state.now
+      reads = state.reads + 1
+
+      next = if reads == state.after, do: DateTime.add(now, state.jump, :second), else: now
+
+      {now, %{state | now: next, reads: reads}}
+    end)
+  end
+end
+
 defmodule Belay.Test.Keys do
   @moduledoc false
 
   def test_key, do: :binary.copy(<<7>>, 32)
+
+  # A second valid-but-different key, for rotation scenarios.
+  def other_key, do: :binary.copy(<<9>>, 32)
+
+  # The shapes a misconfigured key function actually returns.
+  def tuple_key, do: {:ok, :binary.copy(<<7>>, 32)}
+  def nil_key, do: nil
+  def map_key, do: %{key: "secret"}
+  def short_key, do: "short"
 end
 
 defmodule Belay.Test.ChunkEcho do

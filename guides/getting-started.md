@@ -9,7 +9,7 @@ no Ecto, no Redis, no separate orchestrator service.
 ```elixir
 # mix.exs
 def deps do
-  [{:belay, "~> 1.0"}]
+  [{:belay, "~> 2.0"}]
 end
 ```
 

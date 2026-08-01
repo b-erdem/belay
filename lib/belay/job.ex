@@ -190,6 +190,10 @@ defmodule Belay.Job do
         bucket = now |> DateTime.to_unix() |> div(seconds)
 
         {"#{key}@#{bucket}", "window"}
+
+      {other, _} ->
+        raise ArgumentError,
+              "unique :within must be a positive number of seconds, got: #{inspect(other)}"
     end
   end
 

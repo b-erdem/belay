@@ -21,8 +21,18 @@ defmodule Belay.Storage do
           local_limit: pos_integer(),
           limit_min: pos_integer() | nil,
           global_limit: pos_integer() | nil,
-          rate: %{allowed: pos_integer(), period: pos_integer()} | nil,
-          partition: {:input | :meta, String.t()} | nil
+          rate:
+            %{
+              allowed: pos_integer(),
+              period: pos_integer(),
+              # A shared bucket name, so one limit can span several queues.
+              resource: String.t() | nil,
+              # Per-job admission cost, trued up afterwards by `Belay.debit/3`.
+              estimate: pos_integer()
+            }
+            | nil,
+          partition: {:input | :meta, String.t()} | nil,
+          manual: boolean()
         }
   @type outcome ::
           {:succeeded, binary() | nil}
@@ -219,6 +229,33 @@ defmodule Belay.Storage.Logic do
   def partition_key(job, {:input, key}), do: to_string(Map.get(job.input || %{}, key))
   def partition_key(job, {:meta, key}), do: to_string(Map.get(job.meta || %{}, key))
 
+  @doc """
+  Every scope a parked job can be woken by.
+
+  `Belay.Runner.await/3` *reads* a whole priority list of scopes (an optional
+  custom scope, the job's own scope, and its workflow's) but can only *park*
+  on one. Delivery therefore has to match the full read set, or a signal that
+  would have satisfied the await a moment earlier silently misses it once the
+  job is parked — with no deadline, forever.
+
+  `Belay.Storage.Postgres` encodes the same predicate in SQL; keep the two in
+  step.
+  """
+  def await_scopes(%Job{} = job, parked_scope) do
+    base = [parked_scope, "job:#{job.id}"]
+
+    scopes = if job.workflow_id, do: base ++ ["wf:#{job.workflow_id}"], else: base
+
+    Enum.uniq(scopes)
+  end
+
+  @doc "Delivery-side counterpart of `await_scopes/2`, for one awaiting job."
+  def woken_by?(%Job{} = job, scope) do
+    job.await_scope == scope or
+      scope == "job:#{job.id}" or
+      (not is_nil(job.workflow_id) and scope == "wf:#{job.workflow_id}")
+  end
+
   @doc "Apply an ack outcome to a job struct (pure). Returns the updated job."
   def apply_outcome(%Job{} = job, outcome, now) do
     case outcome do
@@ -244,19 +281,24 @@ defmodule Belay.Storage.Logic do
 
       {:await, scope, name, deadline} ->
         %{
-          job
+          clear_execution(job)
           | state: "awaiting",
             await_scope: scope,
             await_name: name,
             ready_at: deadline,
             attempt: job.attempt - 1
         }
-        |> clear_execution()
     end
   end
 
+  # Await fields describe the *current* park and nothing else. Leaving them
+  # set on a terminal or retried row makes the dashboard render a live await
+  # on a finished job — and, because claiming an expired await deliberately
+  # preserves them, makes the next attempt's `await/3` see a stale name with
+  # a past `ready_at` and return `{:error, :timeout}` immediately, on every
+  # attempt, until the job exhausts max_attempts.
   defp clear_execution(job) do
-    %{job | lease_until: nil, leased_by: nil}
+    %{job | lease_until: nil, leased_by: nil, await_scope: nil, await_name: nil}
   end
 
   @doc "Is the job claimable at `now`? (ready and due, or awaiting past deadline)"

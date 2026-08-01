@@ -71,6 +71,7 @@ defmodule Belay do
   | `:shutdown_grace` | `15_000` | time running jobs get on shutdown (ms) |
   | `:retention` | 1d/7d/7d | per-terminal-state pruning: `[succeeded:, failed:, cancelled:]` seconds or `:infinity` |
   | `:signal_ttl` | `604_800` | seconds before undelivered signals are pruned |
+  | `:max_result_bytes` | `nil` | reject job results larger than this (unlimited by default; oversized results are warned about either way) |
   | `:encryption` | `nil` | `[key: {mod, fun, args}]` returning a 32-byte key |
   | `:clock` | system | `Belay.Clock` implementation (tests use `Belay.Clock.Sim`) |
   | `:node_id` | derived | stable identity for leases |
@@ -122,6 +123,10 @@ defmodule Belay do
         Belay.Notifier.children(config) ++
         [
           {Task.Supervisor, name: task_sup(config.name)},
+          # Started right after the executors so that it stops right before
+          # them: on shutdown the producers are already down and the running
+          # jobs get `shutdown_grace` to finish (see Belay.Drainer).
+          {Belay.Drainer, config},
           {Belay.LeaseKeeper, config},
           {Belay.Sweeper, config},
           {Belay.CronScheduler, config},

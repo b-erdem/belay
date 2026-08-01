@@ -57,11 +57,26 @@ defmodule Belay.Test.Case do
     # instance option without touching this helper.
     belay_opts = Keyword.merge(defaults, Keyword.drop(opts, [:sim_clock]))
 
-    ExUnit.Callbacks.start_supervised!({Belay, belay_opts})
-
+    # Truncate on a throwaway connection *before* the instance exists. Doing
+    # it afterwards raced this instance's own producers: TRUNCATE needs an
+    # AccessExclusiveLock while a claim query holds AccessShareLock on another
+    # belay table, which Postgres resolves by killing one of them.
     if storage[:adapter] == :postgres do
-      Belay.Storage.Postgres.truncate!(storage_ref(name))
+      conn_opts =
+        storage[:url]
+        |> Belay.Storage.Postgres.parse_url()
+        |> Keyword.put(:types, Belay.Storage.PostgresTypes)
+
+      {:ok, conn} = Postgrex.start_link(conn_opts)
+
+      try do
+        Belay.Storage.Postgres.truncate!(conn)
+      after
+        GenServer.stop(conn)
+      end
     end
+
+    ExUnit.Callbacks.start_supervised!({Belay, belay_opts})
 
     %{name: name, clock: clock_pid}
   end

@@ -14,8 +14,8 @@ defmodule Belay.Telemetry do
       metadata: `%{queue, demand, claimed}`
     * `[:belay, :queue, :claim, :exception]` — metadata:
       `%{queue, demand, kind, reason, stacktrace}`
-    * `[:belay, :queue, :scale]` — measurements:
-      `%{from, to, busy, capacity}`; metadata: `%{queue}`
+    * `[:belay, :queue, :scale]` — measurements: `%{limit}` (the new local
+      limit); metadata: `%{name, queue, from}` (`from` is the previous limit)
 
   Attach the bundled logger for structured one-line logs:
 
