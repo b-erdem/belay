@@ -26,7 +26,7 @@ the CI compatibility matrix. Apache-2.0.
 
 ```elixir
 # mix.exs
-{:belay, "~> 1.0"}
+{:belay, "~> 2.0"}
 ```
 
 ```elixir

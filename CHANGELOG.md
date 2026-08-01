@@ -1,10 +1,78 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-08-01
 
 Fixes for everything found by a post-1.0 adversarial review of the whole
-library. Every item below ships with a regression test that fails on 1.0.0.
-No API was removed or renamed, and no migration is required.
+library. Every item ships with a regression test that fails on 1.0.0.
+
+**No database migration is required.** The schema and wire contract are
+unchanged, so 1.0.x and 2.0.0 nodes can run against the same database during
+a rolling upgrade (but see the note at the end of the breaking list).
+
+This is a major release because four fixes change the behaviour of setups
+that work today. Three of them are secure-by-default or
+don't-corrupt-silently decisions that cannot be made without a break; each
+has a one-line escape hatch.
+
+### Breaking changes
+
+1. **The dashboard only answers to hostnames you allow.** A loopback-bound
+   dashboard (the default) now serves only `localhost`, `127.0.0.1`, and
+   `[::1]`. Reaching it under any other name — an `/etc/hosts` alias, or a
+   same-host reverse proxy that forwards the original `Host` (nginx's
+   `proxy_set_header Host $host`) — returns 403 with a message naming the
+   option.
+
+   *Why:* comparing `Origin` to the request's own `Host` cannot distinguish a
+   genuine localhost request from one aimed at the dashboard by a name an
+   attacker controls, so it never established which host was asked for.
+
+   *Upgrade:* name your hosts, or opt out.
+
+   ```elixir
+   {Belay.Dashboard, belay: MyApp.Belay, allowed_hosts: ["belay.internal"]}
+   {Belay.Dashboard, belay: MyApp.Belay, allowed_hosts: :any}   # 1.0.0 behaviour
+   ```
+
+   Dashboards bound anywhere other than loopback are unaffected by default —
+   that is the documented "behind a proxy you trust" deployment, and it keeps
+   1.0.0 behaviour unless you set the option.
+
+2. **`GET /api/jobs` refuses out-of-range parameters.** `?limit=` above 500,
+   below 1, or non-numeric now returns 400; `before_id` and `parent_id` must
+   parse as integers. Previously `limit` was unbounded, so one request could
+   read an entire jobs table into memory.
+
+   *Why not clamp instead:* quietly returning 500 rows to a caller that asked
+   for more looks like the end of the result set, which is a data-loss bug in
+   whatever is reading the endpoint. A refusal is visible.
+
+   *Upgrade:* page with `limit` ≤ 500 and `before_id`.
+
+3. **`Belay.Workflow.insert/2` raises when a member is dropped.** A member
+   whose `unique:` key collides with an existing incomplete job used to be
+   skipped silently, returning `{:ok, jobs}` with that name missing — its
+   dependents then stayed `held` forever and `status/2` never reported done.
+   It now raises `ArgumentError` and inserts nothing.
+
+   *Upgrade:* if you combine `unique:` with workflow members and expect
+   collisions, catch the error, or scope the key so members cannot collide.
+
+4. **Running jobs now get `:shutdown_grace` on the way down.** The option was
+   documented and parsed but consumed by nothing, so jobs were killed
+   mid-step on every deploy and burned an attempt via lease expiry. Shutdown
+   now waits for in-flight jobs, up to the configured grace (default 15s).
+
+   *Upgrade:* nothing, unless your orchestrator's termination grace is
+   shorter than Belay's — raise it, or set `shutdown_grace: 0` to keep 1.0.0
+   behaviour.
+
+Two smaller ones: `Belay.Crons.put/5` now rejects a module that is not a
+`Belay.Worker` (it previously accepted it and then stopped crons from
+firing), and during a *rolling* upgrade a 2.0.0 node writing a dynamic cron
+with `budget:`/`unique:` options produces a row 1.0.x nodes cannot read.
+In practice no such row exists, because writing one on 1.0.0 raises — that
+is one of the bugs fixed here.
 
 ### Fixed
 - **Maintenance could stop running.** A job whose `kind` no longer resolved to
@@ -31,21 +99,12 @@ No API was removed or renamed, and no migration is required.
 - **The MCP server now validates tool arguments and cannot be taken down by a
   bad one.** Arguments are checked against the advertised `inputSchema`, and
   failures return an `isError` result instead of ending the session.
-- **The dashboard's cross-origin protection was insufficient** for instances
-  reachable by a hostname other than the one they were configured for. Adds
-  `:allowed_hosts` (see below) — **if you run the dashboard bound beyond
-  loopback, set it explicitly.** 500 responses no longer include internal
-  exception messages, and `?limit=` is bounded.
 - **Dynamic `manual: true` queues were claimed automatically.** Only static
   config was filtered, so a runtime manual queue got producers on every node.
 - **Dynamic crons with `budget:` or `unique:` options crashed on PostgreSQL**
-  while working on Memory, and a cron naming a non-worker module could stop
-  crons from firing.
-- **`:shutdown_grace` did nothing.** It was documented, parsed, and consumed
-  by nothing: running jobs were killed mid-step on every deploy and burned an
-  attempt via lease expiry. They now get the configured grace.
-- **A workflow member deduped away by a `unique:` key left its dependents
-  held forever.** `Workflow.insert/2` now refuses the insert explicitly.
+  while working on Memory.
+- 500 responses from the dashboard no longer include internal exception
+  messages; they log the detail with a reference instead.
 - Two executors for the same job on one node no longer cause the live one to
   be killed; a zombie executor's `emit/2` can no longer fail the live attempt;
   and `Belay.Txn.insert/3` no longer raises inside the caller's transaction
@@ -55,12 +114,12 @@ No API was removed or renamed, and no migration is required.
   `Protocol.UndefinedError` from inside the error path itself.
 - The Oban migrator carries `meta` and `tags` across instead of dropping
   them (and still works against tables that predate those columns).
+- `verify/traces.exs` had been failing partway through since the pre-1.0
+  `cancel` → `cancel_job` rename.
 
 ### Added
 - `:allowed_hosts` on `Belay.Dashboard` — the `Host` values it will answer
   to, which is what actually pins the dashboard to the names you expect.
-  Defaults to the loopback names when bound to loopback, and to `:any`
-  otherwise, so proxied deployments are unaffected.
 - `:max_result_bytes` — reject job results above a size. Unset by default;
   oversized results are logged either way. Step values keep their own cap.
 - `mix belay.migrate` — the task two schema errors already told users to run.
