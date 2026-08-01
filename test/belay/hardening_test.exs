@@ -595,12 +595,21 @@ defmodule Belay.HardeningTest do
       %{name: name} = start_belay!()
 
       port =
-        start_dash!(name, authorizer: fn _tool, _args -> raise "internal detail: table belay_x" end)
+        start_dash!(name,
+          authorizer: fn _tool, _args -> raise "internal detail: table belay_x" end
+        )
 
       {status, body} =
-        raw_request(port, "POST", "/api/jobs/1/retry", "localhost:#{port}", [
-          {"content-type", "application/json"}
-        ], "{}")
+        raw_request(
+          port,
+          "POST",
+          "/api/jobs/1/retry",
+          "localhost:#{port}",
+          [
+            {"content-type", "application/json"}
+          ],
+          "{}"
+        )
 
       assert status == 500
       refute body =~ "internal detail"

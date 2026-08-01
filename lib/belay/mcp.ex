@@ -242,7 +242,8 @@ defmodule Belay.MCP do
 
     cond do
       not type_ok?(type, value) ->
-        {:halt, {:error, "argument #{key} must be #{article(type)} #{type}, got: #{inspect(value)}"}}
+        {:halt,
+         {:error, "argument #{key} must be #{article(type)} #{type}, got: #{inspect(value)}"}}
 
       is_list(enum) and value not in enum ->
         {:halt, {:error, "argument #{key} must be one of: #{Enum.join(enum, ", ")}"}}

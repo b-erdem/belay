@@ -129,7 +129,8 @@ defmodule Belay.Dashboard do
   # unless the operator names their hosts explicitly.
   defp normalize_allowed_hosts(:any, _bind), do: :any
 
-  defp normalize_allowed_hosts(nil, bind) when bind in [{127, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 0, 1}] do
+  defp normalize_allowed_hosts(nil, bind)
+       when bind in [{127, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 0, 1}] do
     @loopback_hosts
   end
 

@@ -114,7 +114,7 @@ defmodule Belay.HardeningPropTest do
           assert applied.lease_until == nil
           assert applied.leased_by == nil
           assert applied.attempt <= job.attempt
-          assert applied.state in Job.terminal_states() ++ Job.incomplete_states()
+          assert applied.state in (Job.terminal_states() ++ Job.incomplete_states())
         end
       end
     end
