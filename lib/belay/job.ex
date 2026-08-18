@@ -139,6 +139,28 @@ defmodule Belay.Job do
   @spec result(t()) :: term()
   def result(%__MODULE__{result: bin}), do: Belay.Codec.decode(bin)
 
+  # The worker's declared code version, recorded on the row at insert so a
+  # later attempt can tell whether the code that resumes it is the code that
+  # started it. Stored in `meta` rather than a column: no migration, and
+  # :fail_fast needs to read it, not index it.
+  @version_key "$v"
+
+  @doc false
+  def stamp_version(meta, nil), do: meta
+
+  # put_new, not put: an explicitly-passed meta wins, as every other option
+  # here wins over its worker default. It is also how a caller re-enqueues
+  # work on behalf of an older deploy.
+  def stamp_version(meta, version), do: Map.put_new(meta, @version_key, version)
+
+  @doc false
+  @spec stamped_version(t()) :: term() | nil
+  def stamped_version(%__MODULE__{meta: meta}) when is_map(meta), do: Map.get(meta, @version_key)
+  def stamped_version(_job), do: nil
+
+  @doc false
+  def declared_version(worker), do: worker.__belay_defaults__()[:version]
+
   @doc false
   def worker_module!(%__MODULE__{kind: kind}) do
     String.to_existing_atom("Elixir." <> kind)
@@ -169,7 +191,7 @@ defmodule Belay.Job do
       unique_key: unique_key,
       unique_mode: unique_mode,
       parent_id: Keyword.get(opts, :parent_id),
-      meta: Keyword.get(opts, :meta, %{}),
+      meta: stamp_version(Keyword.get(opts, :meta, %{}), defaults[:version]),
       priority: Keyword.get(opts, :priority, 0),
       attempt: 0,
       max_attempts: Keyword.get(opts, :max_attempts, defaults[:max_attempts] || 20),
@@ -302,8 +324,25 @@ defmodule Belay.Worker do
 
   Return values: `:ok` | `{:ok, result}` | `{:error, reason}` (retry with
   backoff) | `{:cancel, reason}` | `{:snooze, seconds}`. Raised exceptions
-  retry. `Belay.step/4`, `Belay.await/3`, and `Belay.sleep/3` manage
-  control flow internally.
+  retry, except `Belay.NonRetryableError`, which settles on that attempt.
+  `Belay.step/4`, `Belay.await/3`, and `Belay.sleep/3` manage control flow
+  internally.
+
+  ## Versioning long-running workers
+
+  `version: n` records the code version on every job this worker inserts, and
+  refuses to resume a job whose stamp does not match the running code:
+
+      use Belay.Worker, queue: :missions, version: 3
+
+  Only relevant for jobs that can outlive a deploy — a job parked on a signal
+  for three days will be resumed by whatever is deployed then, and its journal
+  only describes the program that created it. Bump the number by hand when the
+  step sequence changes; a hash would change on a comment edit.
+
+  Omitting `version:` keeps the previous behaviour exactly, and jobs inserted
+  before you added one carry no stamp, so adopting it cannot fail a backlog.
+  See the [versioning guide](versioning.md).
 
   ## Chunk workers
 

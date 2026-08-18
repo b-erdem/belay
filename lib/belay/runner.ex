@@ -45,18 +45,23 @@ defmodule Belay.Runner do
     })
 
     outcome =
-      if decrypt_error do
-        error_outcome(decrypt_error, config, job)
-      else
-        try do
-          run_worker(Job.worker_module!(job), ctx) |> map_return(config, job)
-        catch
-          :throw, {:belay_control, control} ->
-            control_outcome(control, config, job)
+      cond do
+        decrypt_error ->
+          error_outcome(decrypt_error, config, job)
 
-          kind, reason ->
-            error_outcome({kind, reason, __STACKTRACE__}, config, job)
-        end
+        mismatch = version_mismatch(config, job) ->
+          mismatch
+
+        true ->
+          try do
+            run_worker(Job.worker_module!(job), ctx) |> map_return(config, job)
+          catch
+            :throw, {:belay_control, control} ->
+              control_outcome(control, config, job)
+
+            kind, reason ->
+              error_outcome({kind, reason, __STACKTRACE__}, config, job)
+          end
       end
 
     {storage, ref} = config.storage_ref
@@ -226,6 +231,52 @@ defmodule Belay.Runner do
 
   # Workers with a `timeout:` run in a linked inner task so a hung run can be
   # cut off; the timeout is handled like any other error (retry, then fail).
+  # A job that started under one version of a worker's code may be resumed,
+  # after a deploy, by different code — whose step sequence need not match the
+  # journal. For a job that runs for seconds this is theoretical; for one that
+  # waits days for a signal it is a certainty.
+  #
+  # Only fires when *both* versions are known: a worker that declares no
+  # `version:` behaves exactly as it always has, and a job inserted before the
+  # declaration was added carries no stamp, so upgrades do not fail a backlog.
+  defp version_mismatch(%Config{version_mismatch: :ignore}, _job), do: nil
+
+  defp version_mismatch(config, job) do
+    with {:ok, worker} <- resolve_worker(job),
+         declared when not is_nil(declared) <- Job.declared_version(worker),
+         stamped when not is_nil(stamped) <- Job.stamped_version(job),
+         true <- declared != stamped do
+      :telemetry.execute([:belay, :job, :version_mismatch], %{}, %{
+        job: job,
+        name: config.name,
+        declared: declared,
+        stamped: stamped
+      })
+
+      {:failed,
+       %{
+         "error" =>
+           "version mismatch: job #{job.id} was created by #{job.kind} version " <>
+             "#{inspect(stamped)}, but this node runs version #{inspect(declared)}. " <>
+             "Resuming it could replay the journal against a different step sequence. " <>
+             "Deploy the old version to drain in-flight jobs, or set " <>
+             "version_mismatch: :ignore to run it anyway.",
+         "attempt" => job.attempt,
+         "stamped_version" => stamped,
+         "declared_version" => declared
+       }}
+    else
+      _ -> nil
+    end
+  end
+
+  defp resolve_worker(job) do
+    {:ok, Job.worker_module!(job)}
+  rescue
+    # An unknown module is the existing error path's problem, not ours.
+    ArgumentError -> :error
+  end
+
   defp run_worker(module, ctx) do
     with_timeout(module, fn -> module.run(ctx) end)
   end

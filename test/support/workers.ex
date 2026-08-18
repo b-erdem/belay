@@ -745,3 +745,38 @@ defmodule Belay.Test.BadStepRetry do
   @impl Belay.Worker
   def run(%Ctx{} = ctx), do: {:ok, Belay.step(ctx, :s, fn -> 1 end, retry: :yes)}
 end
+
+defmodule Belay.Test.Versioned do
+  @moduledoc false
+  # Declares a code version, so a job it inserts carries a stamp and a later
+  # attempt can tell whether the code resuming it is the code that started it.
+  use Belay.Worker, queue: :default, max_attempts: 3, version: 1
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx) do
+    {:ok,
+     Belay.step(ctx, :only, fn ->
+       Events.record(:ran)
+       1
+     end)}
+  end
+end
+
+defmodule Belay.Test.Unversioned do
+  @moduledoc false
+  # No version: declared — must behave exactly as it did before versioning.
+  use Belay.Worker, queue: :default, max_attempts: 3
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx) do
+    {:ok,
+     Belay.step(ctx, :only, fn ->
+       Events.record(:ran)
+       1
+     end)}
+  end
+end

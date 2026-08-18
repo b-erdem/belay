@@ -267,6 +267,7 @@ run.
 [Operations](guides/operations.md) ·
 [Testing](guides/testing.md) ·
 [Debugging](guides/debugging.md) ·
+[Versioning](guides/versioning.md) ·
 [Honest comparison](guides/comparison.md) ·
 [Formal verification](verify/README.md) ·
 [Architecture](DESIGN.md) ·
