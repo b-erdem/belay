@@ -49,6 +49,8 @@ defmodule Mix.Tasks.Belay.Replay do
     * `--url` — Postgres URL of the database holding the job (required)
     * `--out` — write a fixture here instead of replaying now
     * `--module` — module name for the generated test (inferred from `--out`)
+    * `--check-determinism` — replay repeatedly and compare the step sequences
+    * `--runs` — how many times, with `--check-determinism` (default 3)
 
   Run this from your application, so worker modules are loadable.
   """
@@ -57,7 +59,13 @@ defmodule Mix.Tasks.Belay.Replay do
 
   alias Belay.Storage.Postgres
 
-  @switches [url: :string, out: :string, module: :string]
+  @switches [
+    url: :string,
+    out: :string,
+    module: :string,
+    check_determinism: :boolean,
+    runs: :integer
+  ]
 
   @impl Mix.Task
   def run(argv) do
@@ -70,9 +78,10 @@ defmodule Mix.Tasks.Belay.Replay do
 
     {job, steps} = fetch(url, job_id)
 
-    case opts[:out] do
-      nil -> replay_now(job, steps)
-      path -> write_fixture(path, opts[:module], job, steps)
+    cond do
+      opts[:check_determinism] -> check_determinism(job, steps, opts)
+      opts[:out] -> write_fixture(opts[:out], opts[:module], job, steps)
+      true -> replay_now(job, steps)
     end
   end
 
@@ -131,6 +140,28 @@ defmodule Mix.Tasks.Belay.Replay do
 
       {:raised, {kind, reason}, _trace} ->
         Mix.shell().error("raised: #{Exception.format_banner(kind, reason)}")
+    end
+  end
+
+  defp check_determinism(job, steps, opts) do
+    worker = Belay.Job.worker_module!(job)
+    runs = opts[:runs] || 3
+
+    Mix.shell().info("replaying job #{job.id} (#{job.kind}) #{runs} times\n")
+
+    case Belay.Replay.check_determinism(worker, job.input, steps, runs: runs) do
+      :ok ->
+        Mix.shell().info("deterministic: every run asked for the same steps, in the same order")
+
+      {:diverged, first, other} ->
+        Mix.shell().error("non-deterministic: runs asked for different steps")
+
+        Mix.shell().info(
+          "\n  one run:     #{Enum.join(first, ", ")}" <>
+            "\n  another run: #{Enum.join(other, ", ")}\n\n" <>
+            "Code between steps took a different path on the same journal. Look for " <>
+            ":rand, the wall clock, or ambient state driving a branch."
+        )
     end
   end
 

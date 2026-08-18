@@ -29,7 +29,20 @@ affect you (see the end of this entry).
    *Upgrade:* nothing to do. If you want the value kept rather than the job
    failed, pass the new `spill:` hook.
 
-2. **`Belay.Txn` no longer holds your transaction open for one round-trip per
+2. **Periodic loops survive a dependency that exits, not just one that
+   raises.** The queue claim, lease renewal, cron tick, and sweep each carried
+   a `rescue` clause meant to skip a tick when storage was unreachable — but an
+   unreachable pool or a stopped clock *exits* rather than raising, and
+   `rescue` does not see an exit. The clause never fired in the case it was
+   written for.
+
+   Lease renewal is the one that mattered: its comment says to keep local work
+   running through an outage, and instead the keeper died and took every lease
+   it was renewing with it.
+
+   Each site now also catches exits and skips the tick, as intended.
+
+3. **`Belay.Txn` no longer holds your transaction open for one round-trip per
    queue.** A multi-queue `insert_all/3` issued one `pg_notify` per distinct
    queue *inside the caller's business transaction*. It now issues one
    statement regardless of queue count. Payloads are unchanged, so listeners on
@@ -122,7 +135,20 @@ affect you (see the end of this entry).
    code, and `diverged at <step>` names the ones that would break. New
    [versioning guide](guides/versioning.md).
 
-7. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
+7. **`mix belay.replay --check-determinism`** and
+   **`Belay.Replay.check_determinism/4`.** Replay a journal several times and
+   compare the sequence of steps the code asks for.
+
+   Memoized replay assumes the code *between* steps is deterministic. When it
+   is not, the failure is quiet: a branch on `:rand`, the wall clock, or
+   ambient state makes a later attempt take a path the original never did, and
+   steps are memoized against the wrong identity. Nothing raises — the job just
+   produces a different answer than its journal says it did.
+
+   Divergence is proof of non-determinism; agreement is not proof of the
+   opposite. `--runs N` raises the sample.
+
+8. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
    instance, so contributors no longer have to reproduce the CI setup exactly.
 
 ### Deprecations
