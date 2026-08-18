@@ -1,7 +1,15 @@
 defmodule Belay.StepsTest do
   use Belay.Test.Case, async: false
 
-  alias Belay.Test.{Budgeted, DuplicateStep, OversizedStep, SpilledStep, Steered, StepFlaky}
+  alias Belay.Test.{
+    Budgeted,
+    DuplicateStep,
+    OversizedStep,
+    SpilledStep,
+    Steered,
+    StepFlaky,
+    StepRetry
+  }
 
   import ExUnit.CaptureLog
 
@@ -199,6 +207,63 @@ defmodule Belay.StepsTest do
       {:ok, [step]} = Belay.steps(name, job.id)
 
       assert step.name == "huge"
+    end
+  end
+
+  describe "step-level retry" do
+    test "absorbs a transient failure without the job retrying", %{name: name} do
+      {:ok, job} = Belay.insert(name, StepRetry.new(%{"fail" => 2}))
+
+      assert %{succeeded: 1} = Testing.drain(name, :default)
+
+      # Three bodies ran (two failures, one success) inside ONE job attempt:
+      # re-entering through job retry would have replayed every earlier step.
+      assert Events.count(:body) == 3
+      assert job!(name, job.id).attempt == 1
+      assert {:ok, 3} = Belay.await_result(name, job.id, 100)
+    end
+
+    test "exhausting the in-step budget falls through to job retry", %{
+      name: name,
+      clock: clock
+    } do
+      # max: 4 in-step attempts, but the body fails 10 times.
+      {:ok, job} = Belay.insert(name, StepRetry.new(%{"fail" => 10}))
+
+      assert %{ready: 1} = Testing.drain(name, :default)
+      assert Events.count(:body) == 4
+
+      advance(clock, 2)
+
+      assert %{ready: 1} = Testing.drain(name, :default)
+      assert job!(name, job.id).attempt == 2
+    end
+
+    test "on: does not retry an exception outside the list", %{name: name} do
+      {:ok, _job} =
+        Belay.insert(name, StepRetry.new(%{"fail" => 2, "filtered" => true, "other" => true}))
+
+      assert %{ready: 1} = Testing.drain(name, :default)
+
+      # RuntimeError is not in on: [Transient], so the first raise propagates.
+      assert Events.count(:body) == 1
+    end
+
+    test "a non-retryable raise is not retried in-step either", %{name: name} do
+      {:ok, job} = Belay.insert(name, StepRetry.new(%{"fail" => 2, "fatal" => true}))
+
+      assert %{failed: 1} = Testing.drain(name, :default)
+      assert Events.count(:body) == 1
+      assert job!(name, job.id).attempt == 1
+    end
+
+    test "retry: rejects a non-keyword option", %{name: name} do
+      {:ok, job} = Belay.insert(name, Belay.Test.BadStepRetry.new(%{}))
+
+      assert %{failed: 1} = Testing.drain(name, :default)
+
+      assert [%{"error" => error}] = job!(name, job.id).errors
+      assert error =~ "step retry: must be a keyword list"
     end
   end
 end

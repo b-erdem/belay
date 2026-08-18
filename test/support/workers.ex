@@ -693,3 +693,55 @@ defmodule Belay.Test.SpilledStep do
     {:ok, ref}
   end
 end
+
+defmodule Belay.Test.StepRetry do
+  @moduledoc false
+  # The step body fails `fail` times before succeeding. In-step retry should
+  # absorb those without the *job* retrying, so job.attempt stays 1.
+  use Belay.Worker, queue: :default, max_attempts: 3
+
+  alias Belay.{Ctx, Test.Events}
+
+  defmodule Transient do
+    defexception message: "transient"
+  end
+
+  @impl Belay.Worker
+  def run(%Ctx{job: %{input: input}} = ctx) do
+    fail = Map.fetch!(input, "fail")
+    on = if input["filtered"], do: [Transient], else: nil
+
+    value =
+      Belay.step(
+        ctx,
+        :flaky,
+        fn ->
+          n = Events.count(:body) + 1
+          Events.record(:body)
+
+          cond do
+            n > fail -> n
+            input["fatal"] -> raise Belay.NonRetryableError, "fatal"
+            input["other"] -> raise RuntimeError, "other"
+            true -> raise Transient
+          end
+        end,
+        retry: [max: 4, backoff: {:const, 0}, on: on]
+      )
+
+    {:ok, value}
+  end
+
+  @impl Belay.Worker
+  def backoff(_attempt), do: 1
+end
+
+defmodule Belay.Test.BadStepRetry do
+  @moduledoc false
+  use Belay.Worker, queue: :default, max_attempts: 1
+
+  alias Belay.Ctx
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx), do: {:ok, Belay.step(ctx, :s, fn -> 1 end, retry: :yes)}
+end

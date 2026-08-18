@@ -437,6 +437,30 @@ defmodule Belay do
     * `:spill` — a 1-arity function called with the result when it exceeds the
       1 MB journal limit. It should store the value and return a small handle,
       which is journaled and returned in its place.
+    * `:retry` — retry the body *within* this job attempt, for failures
+      transient enough that re-entering through the job's backoff would be
+      wasteful. See below.
+
+  ## Retrying inside a step
+
+      Belay.step(ctx, :fetch, &pull/0,
+        retry: [max: 3, backoff: {:exp, 2}, on: [Req.TransportError]])
+
+    * `:max` — body invocations, including the first (default `3`)
+    * `:backoff` — `{:exp, base}` (default `{:exp, 2}`), `{:const, seconds}`,
+      or a 1-arity function of the attempt number, returning seconds
+    * `:on` — a list of exception modules, or a 1-arity predicate. Anything
+      else propagates immediately. Defaults to any exception.
+    * `:budget_ms` — total in-step waiting, defaulting to half the instance's
+      `lease_ttl`
+
+  Exhausting `:max` or the budget re-raises, so job-level retry still applies.
+  `Belay.NonRetryableError` is never retried here. `cost:` is charged once,
+  when the result is journaled, however many invocations it took.
+
+  In-step waiting holds a worker slot, which is why it is bounded. For a wait
+  measured in minutes or days, use `Belay.sleep/3` — it parks the job and
+  holds nothing.
 
   ## Step names are the memoization key
 

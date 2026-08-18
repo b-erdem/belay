@@ -52,6 +52,18 @@ resumes at `:store`.
 
   The hook receives the value, stores it, and returns a small handle; the
   handle is what gets journaled and returned.
+- **A transient failure can be retried in place.** Re-entering through the
+  job's own backoff replays every earlier step to arrive back at this one, so
+  for failures that are merely flaky, retry the body instead:
+
+  ```elixir
+  Belay.step(ctx, :fetch, &pull/0,
+    retry: [max: 3, backoff: {:exp, 2}, on: [Req.TransportError]])
+  ```
+
+  Exhausting the retries re-raises, so job-level retry still catches it. The
+  wait is bounded (half of `lease_ttl` by default) because it holds a worker
+  slot — for longer waits use `Belay.sleep/3`, which parks the job instead.
 - **Steps are the cancellation and budget checkpoints.** Cooperative
   cancellation and budget limits take effect at step boundaries — long-running
   step *functions* should be as small as the work allows.

@@ -51,7 +51,26 @@ affect you (see the end of this entry).
    Belay.step(ctx, :render, fn -> big_pdf() end, spill: &MyApp.Blobs.put/1)
    ```
 
-3. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
+3. **`retry:` on `Belay.step/4`.** Retry a step body within the current job
+   attempt, for failures transient enough that re-entering through the job's
+   backoff — replaying every earlier step to arrive back at this one — is
+   wasteful.
+
+   ```elixir
+   Belay.step(ctx, :fetch, &pull/0,
+     retry: [max: 3, backoff: {:exp, 2}, on: [Req.TransportError]])
+   ```
+
+   Exhausting `:max` or the time budget (half of `lease_ttl` by default)
+   re-raises, so job-level retry still applies. `Belay.NonRetryableError` is
+   never retried. `cost:` is charged once, on the journal write, however many
+   invocations it took. Emits `[:belay, :step, :retry]`.
+
+   In-step waiting holds a worker slot, which is why it is bounded; for waits
+   measured in minutes or days, `Belay.sleep/3` parks the job and holds
+   nothing.
+
+4. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
    instance, so contributors no longer have to reproduce the CI setup exactly.
 
 ### Deprecations

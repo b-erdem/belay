@@ -412,7 +412,7 @@ defmodule Belay.Runner do
         # by the 7h endurance soak: 6 of 1750 budget jobs ran a 4th step.)
         check_budget!(job, fresh)
 
-        result = fun.()
+        result = run_step_body(config, job, name, fun, opts)
         {result, bin} = encode_step_value(name, result, opts)
 
         cost = normalize_cost(Keyword.get(opts, :cost))
@@ -423,6 +423,79 @@ defmodule Belay.Runner do
 
         result
     end
+  end
+
+  # Retry a step body *within* the current job attempt, for failures that are
+  # transient enough that re-entering through the job's own backoff would be
+  # wasteful — it would replay every earlier step and re-enter this one anyway.
+  #
+  # Only the successful result is journaled, so nothing here touches storage,
+  # and `cost:` is charged once (on the journal write) no matter how many
+  # in-step attempts it took.
+  defp run_step_body(config, job, name, fun, opts) do
+    case Keyword.get(opts, :retry) do
+      nil -> fun.()
+      retry -> step_retry(config, job, name, fun, normalize_step_retry(retry, config), 1, 0)
+    end
+  end
+
+  defp step_retry(config, job, name, fun, retry, attempt, elapsed_ms) do
+    fun.()
+  rescue
+    exception ->
+      stacktrace = __STACKTRACE__
+      delay_ms = round(step_backoff(retry.backoff, attempt) * 1000)
+
+      # A step must not outlive the work it is part of: in-step waiting is
+      # bounded, and anything longer belongs in Belay.sleep/3, which parks the
+      # job instead of holding a worker slot.
+      cond do
+        attempt >= retry.max or not step_retryable?(retry.on, exception) ->
+          reraise(exception, stacktrace)
+
+        elapsed_ms + delay_ms > retry.budget_ms ->
+          reraise(exception, stacktrace)
+
+        true ->
+          :telemetry.execute([:belay, :step, :retry], %{delay_ms: delay_ms}, %{
+            job: job,
+            name: config.name,
+            step: name,
+            attempt: attempt,
+            exception: exception
+          })
+
+          Process.sleep(delay_ms)
+
+          step_retry(config, job, name, fun, retry, attempt + 1, elapsed_ms + delay_ms)
+      end
+  end
+
+  defp normalize_step_retry(opts, %Config{lease_ttl: lease_ttl}) when is_list(opts) do
+    %{
+      max: Keyword.get(opts, :max, 3),
+      backoff: Keyword.get(opts, :backoff, {:exp, 2}),
+      on: Keyword.get(opts, :on),
+      budget_ms: Keyword.get(opts, :budget_ms, div(lease_ttl, 2))
+    }
+  end
+
+  defp normalize_step_retry(other, _config) do
+    raise ArgumentError, "step retry: must be a keyword list, got #{inspect(other)}"
+  end
+
+  defp step_backoff({:const, seconds}, _attempt), do: seconds
+  defp step_backoff({:exp, base}, attempt), do: :math.pow(base, attempt - 1)
+  defp step_backoff(fun, attempt) when is_function(fun, 1), do: fun.(attempt)
+
+  # A non-retryable raise is non-retryable here too: it is the caller saying
+  # this cannot succeed, and in-step retry is still retry.
+  defp step_retryable?(_on, %Belay.NonRetryableError{}), do: false
+  defp step_retryable?(nil, _exception), do: true
+  defp step_retryable?(fun, exception) when is_function(fun, 1), do: fun.(exception)
+
+  defp step_retryable?(modules, exception) when is_list(modules) do
+    Enum.any?(modules, &(&1 == exception.__struct__))
   end
 
   # Encode a step result, spilling or refusing anything over the journal's
