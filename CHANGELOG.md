@@ -92,7 +92,37 @@ affect you (see the end of this entry).
    tears it down after, so it runs from a test, a script, or an IEx session
    with no database configured.
 
-6. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
+6. **`version:` on `use Belay.Worker`** — for jobs that outlive a deploy.
+
+   ```elixir
+   use Belay.Worker, queue: :missions, version: 3
+   ```
+
+   Records the code version on every job the worker inserts, and refuses to
+   resume a job whose stamp does not match the running code — settling it
+   `failed` on that attempt without executing the worker, and emitting
+   `[:belay, :job, :version_mismatch]`.
+
+   *Why:* Belay replays a journal by step name. A job parked on a signal for
+   three days is resumed by whatever is deployed then, and if that code asks
+   for a different step sequence, the journal no longer describes the program
+   being run. For a job that takes two seconds this is theoretical; for one
+   that waits, it is a certainty.
+
+   Deliberately conservative, so adopting it cannot break a live deployment: a
+   worker with no `version:` behaves exactly as before, and a job inserted
+   before you added one carries no stamp and resumes normally. Only a stamped
+   job running against versioned code, with the two differing, is refused.
+   `version_mismatch: :ignore` turns it off.
+
+   **No migration** — the stamp lives in the existing `meta` column.
+
+   Pair it with `mix belay.replay` to find out whether a change is actually
+   resume-breaking before shipping it: replay in-flight jobs against the new
+   code, and `diverged at <step>` names the ones that would break. New
+   [versioning guide](guides/versioning.md).
+
+7. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
    instance, so contributors no longer have to reproduce the CI setup exactly.
 
 ### Deprecations

@@ -27,7 +27,8 @@ defmodule Belay.Config do
             encryption: nil,
             dynamic_sync: 5_000,
             max_result_bytes: nil,
-            duplicate_steps: :warn
+            duplicate_steps: :warn,
+            version_mismatch: :fail_fast
 
   @type t :: %__MODULE__{}
 
@@ -56,7 +57,9 @@ defmodule Belay.Config do
       encryption: normalize_encryption(Keyword.get(opts, :encryption)),
       dynamic_sync: Keyword.get(opts, :dynamic_sync, 5_000),
       max_result_bytes: Keyword.get(opts, :max_result_bytes),
-      duplicate_steps: normalize_duplicate_steps(Keyword.get(opts, :duplicate_steps, :warn))
+      duplicate_steps: normalize_duplicate_steps(Keyword.get(opts, :duplicate_steps, :warn)),
+      version_mismatch:
+        normalize_version_mismatch(Keyword.get(opts, :version_mismatch, :fail_fast))
     }
   end
 
@@ -68,6 +71,15 @@ defmodule Belay.Config do
   defp normalize_duplicate_steps(other) do
     raise ArgumentError,
           "duplicate_steps: must be :warn or :raise, got #{inspect(other)}"
+  end
+
+  # Only meaningful for workers that declare `version:`, so :fail_fast is a
+  # safe default: it cannot fire for code that never opted in.
+  defp normalize_version_mismatch(mode) when mode in [:fail_fast, :ignore], do: mode
+
+  defp normalize_version_mismatch(other) do
+    raise ArgumentError,
+          "version_mismatch: must be :fail_fast or :ignore, got #{inspect(other)}"
   end
 
   # `otp_app:` reads `config :my_app, MyApp.Belay, ...` from application
