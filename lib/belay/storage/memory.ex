@@ -82,6 +82,9 @@ defmodule Belay.Storage.Memory do
   @impl Belay.Storage
   def list_steps(ref, job_id), do: call(ref, {:list_steps, job_id})
 
+  @doc false
+  def collapse_steps(ref, job_id), do: call(ref, {:collapse_steps, job_id})
+
   @impl Belay.Storage
   def get_signal(ref, scopes, name), do: call(ref, {:get_signal, scopes, name})
 
@@ -336,6 +339,24 @@ defmodule Belay.Storage.Memory do
     end
   end
 
+  # Mirrors the Postgres recursive delete: compute the whole descendant set of
+  # every still-present step first, then drop it in one go.
+  def handle_call({:collapse_steps, job_id}, _from, state) do
+    mine =
+      state.steps
+      |> Enum.filter(fn {{jid, _name}, _step} -> jid == job_id end)
+      |> Map.new(fn {{_jid, name}, step} -> {name, step} end)
+
+    descendants = collapse_closure(mine, MapSet.new(Map.keys(mine)), MapSet.new())
+
+    steps =
+      Enum.reduce(descendants, state.steps, fn name, acc ->
+        Map.delete(acc, {job_id, name})
+      end)
+
+    {:reply, {:ok, MapSet.size(descendants)}, %{state | steps: steps}}
+  end
+
   def handle_call({:put_step, job_id, name, bin, cost, now}, _from, state) do
     seq = Map.get(state.step_seqs, job_id, 0) + 1
 
@@ -345,7 +366,8 @@ defmodule Belay.Storage.Memory do
       value: bin,
       usd_micros: cost[:usd_micros] || 0,
       tokens: cost[:tokens] || 0,
-      inserted_at: now
+      inserted_at: now,
+      parent: cost[:parent]
     }
 
     job = state.jobs[job_id]
@@ -804,4 +826,24 @@ defmodule Belay.Storage.Memory do
 
   defp sort_dt(nil), do: ~U[1970-01-01 00:00:00Z]
   defp sort_dt(%DateTime{} = dt), do: dt
+
+  # Every step reachable from a present ancestor, computed before deletion so
+  # that removing a child cannot hide its own children from the sweep.
+  defp collapse_closure(steps, present, acc) do
+    next =
+      steps
+      |> Enum.filter(fn {name, step} ->
+        step[:parent] != nil and
+          not MapSet.member?(acc, name) and
+          (MapSet.member?(present, step[:parent]) or MapSet.member?(acc, step[:parent]))
+      end)
+      |> Enum.map(&elem(&1, 0))
+      |> MapSet.new()
+
+    if MapSet.size(next) == 0 do
+      acc
+    else
+      collapse_closure(steps, present, MapSet.union(acc, next))
+    end
+  end
 end

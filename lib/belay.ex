@@ -488,6 +488,49 @@ defmodule Belay do
   end
 
   @doc """
+  Drop the journal rows this job can no longer reach, and return how many went.
+
+      def run(ctx) do
+        Belay.step(ctx, "phase-1", fn -> many_inner_steps(ctx) end)
+        Belay.collapse_journal(ctx)
+        ...
+      end
+
+  A job that loops for weeks accumulates journal rows without bound: every
+  attempt reads all of them, and `steps/2` grows with the job. This removes
+  the ones replay can never ask for again.
+
+  ## Which rows, and why that is safe
+
+  A step's body is the only place its nested steps are requested, and a
+  journaled step returns its memo *without* running its body. So once
+  `"phase-1"` is journaled, every step taken inside it is unreachable, and
+  those are exactly the rows this drops. Steps that are not nested inside a
+  journaled step are kept, because a later attempt can still ask for them.
+
+  The rule and the ordering it depends on are model-checked — see
+  `verify/nested_collapse`, whose mutant shows that collapsing before the
+  parent commits re-runs a step body.
+
+  Spend is accumulated on the job row, not summed from steps, so budgets and
+  `spent_usd_micros` are unaffected. What is lost is history: collapsed steps
+  no longer appear in `steps/2` or in a `mix belay.replay` fixture.
+
+  ## Requires deterministic code between steps
+
+  Collapse inherits replay's assumption. If the code takes a different path on
+  a later attempt and asks for a nested step name outside its parent, that row
+  is gone and the body runs again. `mix belay.replay --check-determinism`
+  exists to find exactly that.
+  """
+  @spec collapse_journal(Ctx.t()) :: {:ok, non_neg_integer()}
+  def collapse_journal(%Ctx{job: job, config: config}) do
+    {storage, ref} = config.storage_ref
+
+    storage.collapse_steps(ref, job.id)
+  end
+
+  @doc """
   Wait for a signal. Returns the payload, or `{:error, :timeout}` after
   `:timeout` seconds. Parks the job (no process held) until signalled.
   """

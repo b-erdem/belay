@@ -6,6 +6,8 @@ model that pretends to cover the whole engine:
 - `spec/` models durable step replay, fail-after-crossing budgets,
   cancellation across reclaim, terminal retry, and workflow dependency gates.
 - `attempt_fence/` isolates the zombie-worker ack race.
+- `nested_collapse/` checks that dropping a long job's journal rows can never
+  re-run a step body, and that the ordering guard is what prevents it.
 - `wake_protocol/` explores the parent/child wake race under controlled
   concurrent schedules.
 - `signal_scopes/` explores which scopes a delivered signal must match to wake

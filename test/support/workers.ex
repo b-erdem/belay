@@ -804,3 +804,47 @@ defmodule Belay.Test.NonDeterministic do
     {:ok, a + b}
   end
 end
+
+defmodule Belay.Test.Nested do
+  @moduledoc false
+  # Two inner steps under one outer step, then a top-level step. Records each
+  # body so a test can prove a collapsed journal never re-runs one.
+  use Belay.Worker, queue: :default, max_attempts: 3
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{job: %{input: input}} = ctx) do
+    outer =
+      Belay.step(ctx, :outer, fn ->
+        a =
+          Belay.step(ctx, :i1, fn ->
+            Events.record(:i1)
+            1
+          end)
+
+        b =
+          Belay.step(ctx, :i2, fn ->
+            Events.record(:i2)
+            2
+          end)
+
+        Events.record(:outer)
+        a + b
+      end)
+
+    if input["collapse"], do: Belay.collapse_journal(ctx)
+    if input["boom"] && ctx.job.attempt == 1, do: raise("boom after collapse")
+
+    top =
+      Belay.step(ctx, :top, fn ->
+        Events.record(:top)
+        10
+      end)
+
+    {:ok, outer + top}
+  end
+
+  @impl Belay.Worker
+  def backoff(_attempt), do: 1
+end
