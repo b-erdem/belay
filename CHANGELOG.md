@@ -70,7 +70,29 @@ affect you (see the end of this entry).
    measured in minutes or days, `Belay.sleep/3` parks the job and holds
    nothing.
 
-4. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
+4. **`mix belay.replay JOB_ID --url URL`** — re-run a job's code against the
+   journal it actually committed. Nothing executes: steps, sleeps and spawns
+   replay from the recording, `emit/2` and `debit/3` are inert, and the
+   database is only read, so replaying a *live* job is safe.
+
+   It answers one of four ways — completed, **diverged at `<step>`**, blocked,
+   or raised. Divergence names the exact point where today's code departs from
+   what production ran, which is also how you find out whether in-flight jobs
+   will survive a worker change *before* deploying it.
+
+   `--out FILE` writes a self-contained ExUnit fixture — worker, input, and
+   journal, with no database and no instance required — so an incident becomes
+   permanent CI coverage. See the new [debugging guide](guides/debugging.md).
+
+   Fixtures embed values copied from your database; the guide and the task docs
+   both say so, but it bears repeating here.
+
+5. **`Belay.Replay.from_journal/4`** — the storage-free replay entry point the
+   fixtures call. Stands up an ephemeral in-memory instance for the call and
+   tears it down after, so it runs from a test, a script, or an IEx session
+   with no database configured.
+
+6. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
    instance, so contributors no longer have to reproduce the CI setup exactly.
 
 ### Deprecations

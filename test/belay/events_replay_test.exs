@@ -68,4 +68,31 @@ defmodule Belay.EventsReplayTest do
   test "dry_run of a missing job", %{name: name} do
     assert {:error, :not_found} = Replay.dry_run(name, 424_242)
   end
+
+  describe "from_journal/4" do
+    test "replays a recorded journal with no instance and no database" do
+      steps = [
+        %{name: "a", value: Belay.Codec.encode(20)},
+        %{name: "b", value: Belay.Codec.encode(22)}
+      ]
+
+      assert {:ok, {:ok, 42}, trace} =
+               Belay.Replay.from_journal(Belay.Test.Divergent, %{}, steps)
+
+      assert Enum.map(trace, & &1.name) == ["a", "b"]
+    end
+
+    test "reports divergence when the code asks for a step the journal lacks" do
+      steps = [
+        %{name: "a", value: Belay.Codec.encode(20)},
+        %{name: "b", value: Belay.Codec.encode(22)}
+      ]
+
+      :persistent_term.put({Belay.Test.Divergent, :path}, :changed)
+      on_exit(fn -> :persistent_term.put({Belay.Test.Divergent, :path}, :original) end)
+
+      assert {:blocked, {:missing_step, "b_new"}, _trace} =
+               Belay.Replay.from_journal(Belay.Test.Divergent, %{}, steps)
+    end
+  end
 end
