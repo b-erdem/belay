@@ -111,4 +111,24 @@ defmodule Belay.RetrySemanticsTest do
     assert %{succeeded: 1} = Testing.drain(name, :default)
     assert job!(name, jobs["b"].id).state == "succeeded"
   end
+
+  describe "Belay.NonRetryableError" do
+    test "settles on the first attempt instead of spending max_attempts", %{name: name} do
+      {:ok, job} = Belay.insert(name, Belay.Test.NonRetryable.new(%{}))
+
+      assert %{failed: 1} = Testing.drain(name, :default)
+
+      settled = job!(name, job.id)
+
+      # The worker declares max_attempts: 5. A deterministic failure must not
+      # burn the other four, and must not re-run whatever ran before it.
+      assert settled.state == "failed"
+      assert settled.attempt == 1
+      assert Events.count(:ran) == 1
+
+      assert [%{"error" => error, "attempt" => 1}] = settled.errors
+      assert error =~ "NonRetryableError"
+      assert error =~ "input can never succeed"
+    end
+  end
 end

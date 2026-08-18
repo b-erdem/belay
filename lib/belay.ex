@@ -424,12 +424,39 @@ defmodule Belay do
   # -- In-job APIs (take the ctx) -----------------------------------------------
 
   @doc """
-  Run and memoize `fun` under a per-job step name, with optional
-  `cost: [usd:, tokens:]`.
+  Run and memoize `fun` under a per-job step name.
 
   A committed result is replayed without re-running `fun`. The body is
   at-least-once until that journal write commits, so external effects should
   be idempotent across a crash-before-journal window.
+
+  ## Options
+
+    * `:cost` — `[usd: float, tokens: integer]`, charged once when the result
+      is journaled (never per retry of the surrounding job).
+    * `:spill` — a 1-arity function called with the result when it exceeds the
+      1 MB journal limit. It should store the value and return a small handle,
+      which is journaled and returned in its place.
+
+  ## Step names are the memoization key
+
+  The name identifies the result, so **the same name must not be used twice in
+  one attempt** — the second call would return the first call's value and its
+  own body would never run. In a loop, give each iteration its own name:
+
+      Belay.step(ctx, "fetch-\#{i}", fn -> ... end)
+
+  Belay logs a warning and emits `[:belay, :step, :duplicate]` when it sees
+  this. Set `duplicate_steps: :raise` on the instance to fail the job instead;
+  that becomes the default in 3.0.
+
+  ## Results too large to journal
+
+  A result over 1 MB raises `Belay.NonRetryableError`, which settles the job on
+  that attempt rather than re-running a step that will overflow again. Pass
+  `:spill` to keep the value instead:
+
+      Belay.step(ctx, :render, fn -> big_pdf() end, spill: &MyApp.Blobs.put/1)
   """
   @spec step(Ctx.t(), String.t() | atom(), (-> term()), keyword()) :: term()
   def step(%Ctx{} = ctx, step_name, fun, opts \\ []) when is_function(fun, 0) do

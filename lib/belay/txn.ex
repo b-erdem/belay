@@ -126,14 +126,27 @@ defmodule Belay.Txn do
 
   # pg_notify inside the transaction: delivered on commit, dropped on
   # rollback — the wake-up inherits the transaction's fate.
+  #
+  # One statement regardless of queue count. This runs inside the *caller's*
+  # business transaction, so a round-trip per distinct queue would extend
+  # someone else's critical section for no reason. The payloads are unchanged,
+  # so listeners on any version see the same notifications.
   defp notify_in_txn(conn_or_repo, config, jobs) do
     if Enum.any?(config.notifiers, &match?({Notifier.Postgres, _}, &1)) do
       channel = Notifier.Postgres.channel(config)
 
-      for queue <- jobs |> Enum.map(& &1.queue) |> Enum.uniq() do
-        payload = Jason.encode!(%{"t" => "p", "q" => queue})
+      payloads =
+        jobs
+        |> Enum.map(& &1.queue)
+        |> Enum.uniq()
+        |> Enum.map(&Jason.encode!(%{"t" => "p", "q" => &1}))
 
-        exec(conn_or_repo, "SELECT pg_notify($1, $2)", [channel, payload])
+      if payloads != [] do
+        exec(
+          conn_or_repo,
+          "SELECT pg_notify($1, payload) FROM unnest($2::text[]) AS payload",
+          [channel, payloads]
+        )
       end
     end
 

@@ -1,3 +1,33 @@
+defmodule Belay.NonRetryableError do
+  @moduledoc """
+  Raise to fail a job **immediately**, without consuming its remaining attempts.
+
+  Belay retries a raised exception until `max_attempts` because most failures
+  are transient. Some are not: a malformed input, a permanently-rejected
+  request, a result too large to journal. Retrying those burns attempts, and
+  re-runs any side effects the job performed before it raised, to reach the
+  same conclusion.
+
+      defmodule MyApp.Charge do
+        use Belay.Worker
+
+        @impl Belay.Worker
+        def run(%{job: %{input: %{"amount" => amount}}}) when amount <= 0 do
+          raise Belay.NonRetryableError, "amount must be positive, got \#{amount}"
+        end
+      end
+
+  The job settles `failed` on this attempt and the error is journaled like any
+  other, so it appears in the dashboard and in `Belay.steps/2`.
+
+  This is the raise-side counterpart to returning `{:cancel, reason}` from
+  `c:Belay.Worker.run/1`: use `{:cancel, _}` when the job should not have run,
+  and this when it ran and cannot succeed.
+  """
+
+  defexception [:message]
+end
+
 defmodule Belay.Job do
   @moduledoc """
   The durable job record.

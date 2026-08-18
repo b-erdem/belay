@@ -63,6 +63,10 @@ defmodule Belay.Runner do
 
     result = storage.ack(ref, job, outcome, Config.now(config))
 
+    # Inline paths (Belay.Testing.drain/2) execute many attempts in one
+    # long-lived process; a fresh executor process would drop this for us.
+    Process.delete(steps_seen_key(job))
+
     unregister_running(config)
 
     case result do
@@ -337,8 +341,21 @@ defmodule Belay.Runner do
       stacktrace: stacktrace
     })
 
-    retry_or_fail(config, job, %{"error" => formatted})
+    error = %{"error" => formatted}
+
+    # A deterministic failure cannot be fixed by running it again: retrying
+    # only burns attempts and repeats whatever side effects preceded the
+    # raise. Settle on this attempt instead, with the error journaled exactly
+    # as a retryable one would be.
+    if non_retryable?(kind, reason) do
+      {:failed, Map.put(error, "attempt", job.attempt)}
+    else
+      retry_or_fail(config, job, error)
+    end
   end
+
+  defp non_retryable?(:error, %Belay.NonRetryableError{}), do: true
+  defp non_retryable?(_kind, _reason), do: false
 
   defp retry_or_fail(config, job, error) do
     error = Map.put(error, "attempt", job.attempt)
@@ -377,6 +394,8 @@ defmodule Belay.Runner do
     name = to_string(name)
     {storage, ref} = config.storage_ref
 
+    unless ctx.replay?, do: check_duplicate!(config, job, name)
+
     case storage.get_step(ref, job.id, name) do
       {:ok, bin} ->
         Belay.Codec.decode(bin)
@@ -394,12 +413,7 @@ defmodule Belay.Runner do
         check_budget!(job, fresh)
 
         result = fun.()
-        bin = Belay.Codec.encode(result)
-
-        if byte_size(bin) > @max_step_bytes do
-          raise ArgumentError,
-                "step #{name} result is #{byte_size(bin)} bytes (limit #{@max_step_bytes})"
-        end
+        {result, bin} = encode_step_value(name, result, opts)
 
         cost = normalize_cost(Keyword.get(opts, :cost))
 
@@ -409,6 +423,100 @@ defmodule Belay.Runner do
 
         result
     end
+  end
+
+  # Encode a step result, spilling or refusing anything over the journal's
+  # per-value limit. The size is only knowable after `fun` has run, so the
+  # work is already done: refusing to retry is what keeps a deterministic
+  # overflow from burning every remaining attempt on the same doomed work.
+  defp encode_step_value(name, result, opts) do
+    bin = Belay.Codec.encode(result)
+    size = byte_size(bin)
+
+    cond do
+      size <= @max_step_bytes ->
+        {result, bin}
+
+      spill = Keyword.get(opts, :spill) ->
+        ref = spill.(result)
+        spilled = Belay.Codec.encode(ref)
+
+        if byte_size(spilled) > @max_step_bytes do
+          raise Belay.NonRetryableError,
+                "step #{name} spilled to a #{byte_size(spilled)}-byte reference " <>
+                  "(limit #{@max_step_bytes}); :spill must return a small handle"
+        end
+
+        {ref, spilled}
+
+      true ->
+        raise Belay.NonRetryableError,
+              "step #{name} result is #{size} bytes (limit #{@max_step_bytes}). " <>
+                "Retrying would re-run the step and produce the same oversized " <>
+                "result, so this attempt is final. Store the value elsewhere and " <>
+                "journal a reference, or pass spill: &MyApp.put_blob/1 to do that " <>
+                "automatically."
+    end
+  end
+
+  # Step names are the memoization key, so requesting one twice in a single
+  # attempt returns the first call's value for both — silently, and with the
+  # second call's function never running.
+  #
+  # Scoped to one *attempt*: a later attempt re-requesting the same names is
+  # exactly what replay is, and must stay silent. The key therefore carries
+  # the attempt number rather than relying on process lifetime — inline paths
+  # like `Belay.Testing.drain/2` run every attempt of a job in one process,
+  # so a job-only key reported a retry as a duplicate.
+  #
+  # Skipped entirely under `replay?`: a replay re-runs a recorded attempt, and
+  # may be run repeatedly against the same (job, attempt) in one process.
+  # Divergence there is reported by `Belay.Replay` on its own terms.
+  defp check_duplicate!(config, job, name) do
+    key = steps_seen_key(job)
+    seen = Process.get(key, MapSet.new())
+
+    if MapSet.member?(seen, name) do
+      report_duplicate_step(config, job, name)
+    else
+      Process.put(key, MapSet.put(seen, name))
+      :ok
+    end
+  end
+
+  defp steps_seen_key(%Job{id: id, attempt: attempt}), do: {:belay_steps_seen, id, attempt}
+
+  defp report_duplicate_step(config, job, name) do
+    :telemetry.execute([:belay, :step, :duplicate], %{}, %{
+      job: job,
+      name: config.name,
+      worker: job.kind,
+      step: name
+    })
+
+    message = duplicate_step_message(job, name)
+
+    case config.duplicate_steps do
+      :raise -> raise Belay.NonRetryableError, message
+      :warn -> Logger.warning("[belay] " <> message)
+    end
+  end
+
+  defp duplicate_step_message(job, name) do
+    """
+    step #{inspect(name)} already ran in this attempt of #{job.kind} (job #{job.id}).
+    Step names are the memoization key, so the second call returned the first \
+    call's result and its own function never ran.
+
+    In a loop, give each iteration its own name:
+
+        Belay.step(ctx, "#{name}-\#{i}", fn -> ... end)
+
+    To use a memoized value more than once, bind it:
+
+        value = Belay.step(ctx, "#{name}", fn -> ... end)
+    """
+    |> String.trim()
   end
 
   # -- Signals ------------------------------------------------------------------
