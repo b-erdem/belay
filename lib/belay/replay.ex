@@ -50,6 +50,64 @@ defmodule Belay.Replay do
     end
   end
 
+  @doc """
+  Replay a recorded journal with no database and no running instance.
+
+  This is what `mix belay.replay` writes into a fixture: the worker, the input
+  it ran on, and the steps it committed, which together are everything a replay
+  needs. A production failure becomes a test case you can commit.
+
+      Belay.Replay.from_journal(MyApp.Worker, %{"id" => 7}, [
+        %{name: "fetch", value: <<131, ...>>},
+        %{name: "score", value: <<131, ...>>}
+      ])
+
+  Each step needs `:name` and `:value` (the stored binary, in either encoding
+  `Belay.Codec` accepts); `:usd_micros` and `:tokens` are optional and default
+  to zero. Returns the same shapes as `dry_run/2`.
+
+  An ephemeral in-memory instance is started for the call and stopped
+  afterwards, so this is safe to run anywhere — including against a codebase
+  whose real instance is not configured.
+  """
+  @spec from_journal(module(), map(), [map()], keyword()) ::
+          {:ok, term(), trace}
+          | {:blocked, term(), trace}
+          | {:raised, {atom(), term()}, trace}
+  def from_journal(worker, input, steps, opts \\ []) do
+    name = Module.concat(Belay.ReplayFixture, "R#{System.unique_integer([:positive])}")
+
+    {:ok, pid} =
+      Belay.start_link(
+        name: name,
+        storage: [adapter: :memory],
+        queues: [],
+        crons: [],
+        notifiers: [],
+        clock: Keyword.get(opts, :clock, Belay.Clock.System)
+      )
+
+    try do
+      {:ok, job} = Belay.insert(name, {Belay.Worker, worker, input, Keyword.get(opts, :job, [])})
+
+      {storage, ref} = Config.fetch!(name).storage_ref
+      now = DateTime.utc_now()
+
+      for step <- steps do
+        cost = %{
+          usd_micros: Map.get(step, :usd_micros, 0),
+          tokens: Map.get(step, :tokens, 0)
+        }
+
+        {:ok, _} = storage.put_step(ref, job.id, to_string(step.name), step.value, cost, now)
+      end
+
+      dry_run(name, job.id)
+    after
+      Supervisor.stop(pid)
+    end
+  end
+
   defp fetch(storage, ref, job_id) do
     case storage.get_job(ref, job_id) do
       {:ok, job} -> {:ok, job}

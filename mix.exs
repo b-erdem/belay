@@ -34,6 +34,7 @@ defmodule Belay.MixProject do
         "guides/agents.md",
         "guides/operations.md",
         "guides/testing.md",
+        "guides/debugging.md",
         "guides/comparison.md",
         {"verify/README.md", filename: "formal-verification", title: "Formal verification"},
         "DESIGN.md",

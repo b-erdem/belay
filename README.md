@@ -266,6 +266,7 @@ run.
 [Building agents](guides/agents.md) ·
 [Operations](guides/operations.md) ·
 [Testing](guides/testing.md) ·
+[Debugging](guides/debugging.md) ·
 [Honest comparison](guides/comparison.md) ·
 [Formal verification](verify/README.md) ·
 [Architecture](DESIGN.md) ·
