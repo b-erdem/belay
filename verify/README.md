@@ -82,7 +82,7 @@ Memory and PostgreSQL.
 ## Re-running
 
 ```bash
-# Focused canonical model + all four required failing mutants
+# Focused canonical models + all five required failing mutants
 TLA2TOOLS_JAR=/path/to/tla2tools.jar verify/check.sh
 
 # Add mechanical admission of all seven traces
@@ -96,10 +96,21 @@ java -XX:+UseParallelGC -cp /path/to/tla2tools.jar \
   tlc2.TLC -workers 10 -fp 0 -config Spec.cfg Spec
 ```
 
+`ATTEST_BIN` is an escript, so it runs under whatever `escript` is first on
+`PATH`. Attest pins a newer Erlang than Belay builds against, and loading its
+beams on an older VM fails with `corrupt atom table` — which looks like a
+corrupt binary and is not one. Give it its own runtime:
+
+```bash
+PATH="$HOME/.asdf/installs/erlang/28.4.1/bin:$PATH" \
+TLA2TOOLS_JAR=... ATTEST_BIN=... verify/check.sh
+```
+
 CI parse-checks the canonical model, completely checks the focused attempt-
-fence model, and requires the attempt, budget, cancellation, and retry mutants
-to fail in their expected ways. The 188M-state run is intentionally not a per-
-commit CI job.
+fence and nested-collapse models, and requires the attempt, budget,
+cancellation, retry, and collapse-order mutants to fail in their expected ways.
+CI does not set `ATTEST_BIN`; trace admission is a local step. The 188M-state
+run is intentionally not a per-commit CI job.
 
 ## Explicit limits
 
