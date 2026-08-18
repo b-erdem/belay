@@ -445,7 +445,7 @@ defmodule Belay.Runner do
     name = to_string(name)
     {storage, ref} = config.storage_ref
 
-    unless ctx.replay?, do: check_duplicate!(config, job, name)
+    if ctx.replay?, do: record_request(name), else: check_duplicate!(config, job, name)
 
     case storage.get_step(ref, job.id, name) do
       {:ok, bin} ->
@@ -609,6 +609,22 @@ defmodule Belay.Runner do
   end
 
   defp steps_seen_key(%Job{id: id, attempt: attempt}), do: {:belay_steps_seen, id, attempt}
+
+  # During a replay, the *order the code asks for steps* is the interesting
+  # signal — it is the program's shape, independent of what the journal holds.
+  # Two replays of one journal that request different sequences mean the code
+  # between steps is non-deterministic, which is the one thing that makes
+  # memoized replay silently wrong.
+  @request_log :belay_replay_requests
+
+  defp record_request(name) do
+    Process.put(@request_log, [name | Process.get(@request_log, [])])
+    :ok
+  end
+
+  @doc false
+  @spec take_requests() :: [String.t()]
+  def take_requests, do: Enum.reverse(Process.delete(@request_log) || [])
 
   defp report_duplicate_step(config, job, name) do
     :telemetry.execute([:belay, :step, :duplicate], %{}, %{

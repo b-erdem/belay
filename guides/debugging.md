@@ -100,6 +100,32 @@ in-memory instance for the duration and tears it down afterwards, so it is safe
 to call from a test, a script, or an IEx session on a laptop with no database
 configured.
 
+## Checking that replay is trustworthy at all
+
+Everything above assumes the code between steps is deterministic. When it is
+not, replay is not just unhelpful — it is quietly wrong: a branch on `:rand`,
+on the wall clock, or on ambient state makes a later attempt take a path the
+original never did, and steps get memoized against the wrong identity. Nothing
+raises. The job simply produces a different answer than its journal says it did.
+
+```console
+$ mix belay.replay 4821 --url $DATABASE_URL --check-determinism
+
+replaying job 4821 (MyApp.Reconcile) 3 times
+
+non-deterministic: runs asked for different steps
+
+  one run:     fetch, normalize, price_live
+  another run: fetch, normalize, price_cached
+
+Code between steps took a different path on the same journal. Look for :rand,
+the wall clock, or ambient state driving a branch.
+```
+
+Divergence here is proof of non-determinism. Agreement is not proof of the
+opposite — it is a cheap, real check, not an exhaustive one. `--runs N` raises
+the number of attempts if a branch is rarely taken.
+
 ## Why this works
 
 Belay journals the *result* of every step, not just that it ran. Replay is

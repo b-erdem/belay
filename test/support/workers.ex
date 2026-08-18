@@ -780,3 +780,27 @@ defmodule Belay.Test.Unversioned do
      end)}
   end
 end
+
+defmodule Belay.Test.NonDeterministic do
+  @moduledoc false
+  # Branches on a value that is not in the journal, so two replays of one
+  # journal ask for different steps. Exactly what the determinism check exists
+  # to catch.
+  use Belay.Worker, queue: :default, max_attempts: 1
+
+  alias Belay.Ctx
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx) do
+    a = Belay.step(ctx, :a, fn -> 1 end)
+
+    b =
+      if :rand.uniform(2) == 1 do
+        Belay.step(ctx, :heads, fn -> 2 end)
+      else
+        Belay.step(ctx, :tails, fn -> 2 end)
+      end
+
+    {:ok, a + b}
+  end
+end

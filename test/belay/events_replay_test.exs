@@ -95,4 +95,37 @@ defmodule Belay.EventsReplayTest do
                Belay.Replay.from_journal(Belay.Test.Divergent, %{}, steps)
     end
   end
+
+  describe "check_determinism/4" do
+    test "passes when the code asks for the same steps every time" do
+      steps = [
+        %{name: "a", value: Belay.Codec.encode(20)},
+        %{name: "b", value: Belay.Codec.encode(22)}
+      ]
+
+      assert :ok = Belay.Replay.check_determinism(Belay.Test.Divergent, %{}, steps, runs: 5)
+    end
+
+    test "catches a branch that is not driven by the journal" do
+      steps = [
+        %{name: "a", value: Belay.Codec.encode(1)},
+        %{name: "heads", value: Belay.Codec.encode(2)},
+        %{name: "tails", value: Belay.Codec.encode(2)}
+      ]
+
+      # 30 runs: a fair coin agreeing 30 times is not something to worry about.
+      assert {:diverged, first, other} =
+               Belay.Replay.check_determinism(
+                 Belay.Test.NonDeterministic,
+                 %{},
+                 steps,
+                 runs: 30
+               )
+
+      assert "a" in first
+      assert first != other
+      assert Enum.any?([first, other], &("heads" in &1))
+      assert Enum.any?([first, other], &("tails" in &1))
+    end
+  end
 end

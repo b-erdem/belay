@@ -108,6 +108,47 @@ defmodule Belay.Replay do
     end
   end
 
+  @doc """
+  Replay a journal several times and report whether the code asks for the same
+  steps every time.
+
+      case Belay.Replay.check_determinism(MyApp.Worker, input, steps) do
+        :ok -> ...
+        {:diverged, first, other} -> ...
+      end
+
+  Memoized replay assumes the code between steps is deterministic. It usually
+  is, and when it is not the failure is quiet: a branch on `:rand`, on the wall
+  clock, or on ambient state makes a later attempt take a path the original
+  never did, and steps are then memoized against the wrong identity. Nothing
+  raises; the job simply produces a different answer than its journal says it
+  did.
+
+  This runs the same journal `:runs` times (default 3) and compares the
+  sequence of step names requested. Divergence is proof of non-determinism.
+  Agreement is not proof of determinism — it is a cheap, real check, not an
+  exhaustive one.
+  """
+  @spec check_determinism(module(), map(), [map()], keyword()) ::
+          :ok | {:diverged, [String.t()], [String.t()]}
+  def check_determinism(worker, input, steps, opts \\ []) do
+    runs = Keyword.get(opts, :runs, 3)
+
+    [first | rest] =
+      Enum.map(1..runs, fn _ ->
+        # Clear first: a run that raises never reaches the take below, and its
+        # partial log would otherwise be read as the next run's.
+        Belay.Runner.take_requests()
+        from_journal(worker, input, steps, opts)
+        Belay.Runner.take_requests()
+      end)
+
+    case Enum.find(rest, &(&1 != first)) do
+      nil -> :ok
+      other -> {:diverged, first, other}
+    end
+  end
+
   defp fetch(storage, ref, job_id) do
     case storage.get_job(ref, job_id) do
       {:ok, job} -> {:ok, job}

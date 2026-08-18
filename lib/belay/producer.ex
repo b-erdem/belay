@@ -149,6 +149,14 @@ defmodule Belay.Producer do
       )
 
       adapt(state, 0, 0)
+  catch
+    :exit, reason ->
+      Logger.warning(
+        "[belay] queue #{state.queue} claim skipped (storage unavailable?): " <>
+          inspect(reason)
+      )
+
+      adapt(state, 0, 0)
   end
 
   defp start_plain(state, job) do
@@ -374,6 +382,14 @@ defmodule Belay.LeaseKeeper do
       Logger.warning("[belay] lease renewal skipped: #{Exception.message(error)}")
 
       {:noreply, schedule(config)}
+  catch
+    # A dead pool or clock process exits rather than raising, which `rescue`
+    # does not see — so the outage this clause exists for was the one case that
+    # killed the keeper and, with it, every local lease it was renewing.
+    :exit, reason ->
+      Logger.warning("[belay] lease renewal skipped: #{inspect(reason)}")
+
+      {:noreply, schedule(config)}
   end
 
   @doc false
@@ -504,6 +520,17 @@ defmodule Belay.Sweeper do
       Logger.warning("[belay] sweep skipped: #{Exception.message(error)}")
 
       {:noreply, schedule(config)}
+  catch
+    # A dependency going away mid-sweep exits rather than raises, so `rescue`
+    # never saw it: a stopped clock or storage process during shutdown took the
+    # sweeper down with it, and the supervisor restarted it into the same
+    # teardown. Skipping the tick is the same answer as for any other failure.
+    :exit, reason ->
+      require Logger
+
+      Logger.warning("[belay] sweep skipped: #{inspect(reason)}")
+
+      {:noreply, schedule(config)}
   end
 
   defp sweep_rest(config, storage, ref, now, retried, failed) do
@@ -589,6 +616,13 @@ defmodule Belay.CronScheduler do
       require Logger
 
       Logger.warning("[belay] cron tick skipped: #{Exception.message(error)}")
+
+      {:noreply, schedule(config)}
+  catch
+    :exit, reason ->
+      require Logger
+
+      Logger.warning("[belay] cron tick skipped: #{inspect(reason)}")
 
       {:noreply, schedule(config)}
   end
