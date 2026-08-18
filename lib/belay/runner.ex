@@ -463,12 +463,14 @@ defmodule Belay.Runner do
         # by the 7h endurance soak: 6 of 1750 budget jobs ran a 4th step.)
         check_budget!(job, fresh)
 
-        result = run_step_body(config, job, name, fun, opts)
+        parent = current_step()
+
+        result = with_step_scope(name, fn -> run_step_body(config, job, name, fun, opts) end)
         {result, bin} = encode_step_value(name, result, opts)
 
-        cost = normalize_cost(Keyword.get(opts, :cost))
+        attrs = opts |> Keyword.get(:cost) |> normalize_cost() |> Map.put(:parent, parent)
 
-        {:ok, spent} = storage.put_step(ref, job.id, name, bin, cost, Config.now(config))
+        {:ok, spent} = storage.put_step(ref, job.id, name, bin, attrs, Config.now(config))
 
         check_budget!(job, spent)
 
@@ -609,6 +611,31 @@ defmodule Belay.Runner do
   end
 
   defp steps_seen_key(%Job{id: id, attempt: attempt}), do: {:belay_steps_seen, id, attempt}
+
+  # Which step's body is currently running. A step nested inside another is
+  # requested only from that body, which is what makes it unreachable once the
+  # outer step is journaled — see verify/nested_collapse. Dynamic scope, so a
+  # helper function called from a body nests correctly without threading
+  # anything through the API.
+  @step_stack :belay_step_stack
+
+  defp current_step do
+    case Process.get(@step_stack, []) do
+      [top | _] -> top
+      [] -> nil
+    end
+  end
+
+  defp with_step_scope(name, fun) do
+    stack = Process.get(@step_stack, [])
+    Process.put(@step_stack, [name | stack])
+
+    try do
+      fun.()
+    after
+      Process.put(@step_stack, stack)
+    end
+  end
 
   # During a replay, the *order the code asks for steps* is the interesting
   # signal — it is the program's shape, independent of what the journal holds.
@@ -918,6 +945,12 @@ defmodule Belay.Runner do
       tokens: Keyword.get(cost, :tokens, 0)
     }
   end
+
+  @doc false
+  # Public for storage adapters: the attributes recorded alongside a step
+  # value. Adapters read the keys they know and ignore the rest, so this map
+  # can grow without a callback change.
+  def step_attrs(cost, parent), do: cost |> normalize_cost() |> Map.put(:parent, parent)
 
   @doc false
   # The scopes an await *reads*, in priority order. Delivery has to match this

@@ -15,7 +15,11 @@ if Application.get_env(:belay, :test_storage) == :postgres do
     test "migration records the stable contract major separately from its revision", %{
       conn: conn
     } do
-      assert %{rows: [[3, 1]]} =
+      # The revision moves with every additive migration; the contract major
+      # only moves when the wire/schema contract itself breaks. Revision 4
+      # added belay_steps.parent, which is additive and nullable, so old nodes
+      # keep working against a migrated database.
+      assert %{rows: [[4, 1]]} =
                Postgrex.query!(
                  conn,
                  "SELECT max(version), max(contract_major) FROM belay_meta",

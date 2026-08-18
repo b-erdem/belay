@@ -1,5 +1,52 @@
 # Changelog
 
+## 2.2.0 — unreleased
+
+Journal collapse for long-running jobs.
+
+**This release requires a migration** (`Belay.Storage.Postgres.migrate!/1`), the
+first since 1.0. It adds one nullable column, `belay_steps.parent`, so nodes on
+2.1.x keep working against a migrated database and can be rolled back to.
+
+### Added
+
+1. **`Belay.collapse_journal/1`** — drop the journal rows a job can no longer
+   reach.
+
+   ```elixir
+   Belay.step(ctx, "phase-1", fn -> many_inner_steps(ctx) end)
+   Belay.collapse_journal(ctx)
+   ```
+
+   A job that loops for weeks accumulates journal rows without bound: every
+   attempt reads all of them, and `steps/2` grows with the job. Nothing in
+   Belay bounded that, and `map_children` only helps for fan-out, not for a
+   long sequential run.
+
+   *Which rows:* a step's body is the only place its nested steps are
+   requested, and a journaled step returns its memo **without** running its
+   body. So once `"phase-1"` is journaled, every step taken inside it is
+   unreachable — and those, transitively, are exactly what this drops. Steps
+   not nested under a journaled step are kept.
+
+   *Why that is safe:* the rule and the ordering it depends on are
+   model-checked. `verify/nested_collapse` explores the complete state graph
+   (24 states, depth 8, zero violations), and its mutant — which collapses
+   before the parent commits — reaches a repeated step body in four states.
+
+   Spend is accumulated on the job row rather than summed from steps, so
+   budgets and `spent_usd_micros` are unaffected. What is lost is history:
+   collapsed steps no longer appear in `steps/2` or in a `mix belay.replay`
+   fixture.
+
+   *One assumption, inherited from replay:* the code between steps must be
+   deterministic. If a later attempt asks for a nested step name outside its
+   parent, that row is gone and the body runs again.
+   `mix belay.replay --check-determinism` (2.1.0) exists to find exactly that.
+
+2. **`parent` on `Belay.steps/2` entries** — the nesting the collapse rule uses,
+   surfaced for inspection. `nil` for a top-level step.
+
 ## 2.1.0 — unreleased
 
 Correctness fixes for three failure modes found by a read of the step path,

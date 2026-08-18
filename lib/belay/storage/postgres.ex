@@ -872,12 +872,13 @@ defmodule Belay.Storage.Postgres do
       q!(
         conn,
         """
-        INSERT INTO belay_steps (job_id, seq, name, value, usd_micros, tokens, inserted_at)
+        INSERT INTO belay_steps
+          (job_id, seq, name, value, usd_micros, tokens, inserted_at, parent)
         VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM belay_steps WHERE job_id = $1),
-                $2, $3, $4, $5, $6)
+                $2, $3, $4, $5, $6, $7)
         ON CONFLICT (job_id, name) DO NOTHING
         """,
-        [job_id, name, bin, cost[:usd_micros] || 0, cost[:tokens] || 0, now]
+        [job_id, name, bin, cost[:usd_micros] || 0, cost[:tokens] || 0, now, cost[:parent]]
       )
 
       %{rows: [[usd, tokens]]} =
@@ -896,21 +897,58 @@ defmodule Belay.Storage.Postgres do
     end)
   end
 
+  @doc false
+  # Delete every step that has a still-present ancestor. Those rows are
+  # unreachable: replay hits the ancestor's memo and never runs the body that
+  # would request them (verify/nested_collapse). The recursive term computes
+  # the whole descendant set BEFORE deleting, so removing a child cannot hide
+  # its own children from the sweep.
+  def collapse_steps(ref, job_id) do
+    %{num_rows: n} =
+      q!(
+        ref,
+        """
+        WITH RECURSIVE descendants AS (
+          SELECT name FROM belay_steps
+          WHERE job_id = $1 AND parent IS NOT NULL
+            AND parent IN (SELECT name FROM belay_steps WHERE job_id = $1)
+          UNION
+          SELECT s.name FROM belay_steps s
+          JOIN descendants d ON s.parent = d.name
+          WHERE s.job_id = $1
+        )
+        DELETE FROM belay_steps
+        WHERE job_id = $1 AND name IN (SELECT name FROM descendants)
+        """,
+        [job_id]
+      )
+
+    {:ok, n}
+  end
+
   @impl Belay.Storage
   def list_steps(ref, job_id) do
     %{rows: rows} =
       q!(
         ref,
         """
-        SELECT seq, name, value, usd_micros, tokens, inserted_at
+        SELECT seq, name, value, usd_micros, tokens, inserted_at, parent
         FROM belay_steps WHERE job_id = $1 ORDER BY seq, name
         """,
         [job_id]
       )
 
     steps =
-      for [seq, name, value, usd, tokens, at] <- rows do
-        %{seq: seq, name: name, value: value, usd_micros: usd, tokens: tokens, inserted_at: at}
+      for [seq, name, value, usd, tokens, at, parent] <- rows do
+        %{
+          seq: seq,
+          name: name,
+          value: value,
+          usd_micros: usd,
+          tokens: tokens,
+          inserted_at: at,
+          parent: parent
+        }
       end
 
     {:ok, steps}
@@ -1349,6 +1387,11 @@ defmodule Belay.Storage.Postgres do
      """
      ALTER TABLE belay_meta
        ADD COLUMN IF NOT EXISTS contract_major int NOT NULL DEFAULT 1;
+     """},
+    {4,
+     """
+     ALTER TABLE belay_steps
+       ADD COLUMN IF NOT EXISTS parent text;
      """}
   ]
 

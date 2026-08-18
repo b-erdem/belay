@@ -68,6 +68,40 @@ resumes at `:store`.
   cancellation and budget limits take effect at step boundaries — long-running
   step *functions* should be as small as the work allows.
 
+## Long-running jobs: collapsing the journal
+
+Nothing bounds journal growth on its own. A job that loops for weeks
+accumulates a row per step, and every attempt reads all of them.
+
+Nest the work and collapse what becomes unreachable:
+
+```elixir
+def run(ctx) do
+  Belay.step(ctx, "phase-1", fn ->
+    for item <- items, do: Belay.step(ctx, "item-#{item.id}", fn -> handle(item) end)
+  end)
+
+  Belay.collapse_journal(ctx)
+
+  Belay.step(ctx, "phase-2", fn -> ... end)
+end
+```
+
+Once `"phase-1"` is journaled, its memo short-circuits the body on every later
+attempt, so the `item-*` steps inside can never be requested again. Those are
+the rows `collapse_journal/1` drops — transitively, and only those. Top-level
+steps are kept, because a later attempt can still ask for them.
+
+The rule, and the fact that the parent must commit *before* anything under it
+is dropped, are model-checked in `verify/nested_collapse`. Its mutant reaches a
+re-run step body in four states.
+
+Two things to know: spend lives on the job row, so budgets are unaffected; and
+collapsed steps leave `steps/2` and any replay fixture, so you trade history
+for a bounded journal. Collapse also assumes the code between steps is
+deterministic — the same assumption replay makes, checkable with
+`mix belay.replay --check-determinism`.
+
 ## Durable sleep
 
 ```elixir
