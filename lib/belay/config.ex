@@ -26,7 +26,8 @@ defmodule Belay.Config do
             signal_ttl: 604_800,
             encryption: nil,
             dynamic_sync: 5_000,
-            max_result_bytes: nil
+            max_result_bytes: nil,
+            duplicate_steps: :warn
 
   @type t :: %__MODULE__{}
 
@@ -54,8 +55,19 @@ defmodule Belay.Config do
       signal_ttl: Keyword.get(opts, :signal_ttl, 604_800),
       encryption: normalize_encryption(Keyword.get(opts, :encryption)),
       dynamic_sync: Keyword.get(opts, :dynamic_sync, 5_000),
-      max_result_bytes: Keyword.get(opts, :max_result_bytes)
+      max_result_bytes: Keyword.get(opts, :max_result_bytes),
+      duplicate_steps: normalize_duplicate_steps(Keyword.get(opts, :duplicate_steps, :warn))
     }
+  end
+
+  # Warns in 2.x so the deprecation is visible without breaking a working
+  # setup; the default becomes :raise in 3.0. Watch [:belay, :step, :duplicate]
+  # to find out whether that will affect you.
+  defp normalize_duplicate_steps(mode) when mode in [:warn, :raise], do: mode
+
+  defp normalize_duplicate_steps(other) do
+    raise ArgumentError,
+          "duplicate_steps: must be :warn or :raise, got #{inspect(other)}"
   end
 
   # `otp_app:` reads `config :my_app, MyApp.Belay, ...` from application

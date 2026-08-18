@@ -1,5 +1,127 @@
 # Changelog
 
+## 2.1.0 — unreleased
+
+Correctness fixes for three failure modes found by a read of the step path,
+plus the deprecation that closes the last one that can return a *wrong answer*
+rather than an error.
+
+**No database migration is required**, and **nothing here breaks a working
+setup.** The one behaviour change ships as a warning; it becomes an error in
+3.0, and there is a telemetry event to tell you in advance whether that will
+affect you (see the end of this entry).
+
+### Fixed
+
+1. **An oversized step result no longer burns every remaining attempt.**
+   A step result over the 1 MB journal limit used to raise `ArgumentError`
+   *after* the body had run. Nothing was journaled, so the retry re-ran the
+   body, produced the same oversized value, and failed again — once per
+   attempt, doing the expensive work every time to reach the same conclusion.
+
+   It now raises `Belay.NonRetryableError`, which settles the job on that
+   attempt.
+
+   *Why:* the size is only knowable once the body has run, and an overflow is
+   deterministic. Retrying cannot change the outcome; it can only repeat the
+   work and any side effects the step performed.
+
+   *Upgrade:* nothing to do. If you want the value kept rather than the job
+   failed, pass the new `spill:` hook.
+
+2. **`Belay.Txn` no longer holds your transaction open for one round-trip per
+   queue.** A multi-queue `insert_all/3` issued one `pg_notify` per distinct
+   queue *inside the caller's business transaction*. It now issues one
+   statement regardless of queue count. Payloads are unchanged, so listeners on
+   2.0.x and 2.1.0 interoperate during a rolling upgrade.
+
+### Added
+
+1. **`Belay.NonRetryableError`.** Raise it from `run/1` to fail a job
+   immediately without consuming its remaining attempts — for inputs that can
+   never succeed, permanently-rejected requests, and anything else where
+   retrying only repeats the work. The raise-side counterpart to returning
+   `{:cancel, reason}`.
+
+2. **`spill:` on `Belay.step/4`.** A 1-arity hook called when a result exceeds
+   the journal limit; it stores the value and returns a small handle, which is
+   journaled and returned in its place.
+
+   ```elixir
+   Belay.step(ctx, :render, fn -> big_pdf() end, spill: &MyApp.Blobs.put/1)
+   ```
+
+3. **`retry:` on `Belay.step/4`.** Retry a step body within the current job
+   attempt, for failures transient enough that re-entering through the job's
+   backoff — replaying every earlier step to arrive back at this one — is
+   wasteful.
+
+   ```elixir
+   Belay.step(ctx, :fetch, &pull/0,
+     retry: [max: 3, backoff: {:exp, 2}, on: [Req.TransportError]])
+   ```
+
+   Exhausting `:max` or the time budget (half of `lease_ttl` by default)
+   re-raises, so job-level retry still applies. `Belay.NonRetryableError` is
+   never retried. `cost:` is charged once, on the journal write, however many
+   invocations it took. Emits `[:belay, :step, :retry]`.
+
+   In-step waiting holds a worker slot, which is why it is bounded; for waits
+   measured in minutes or days, `Belay.sleep/3` parks the job and holds
+   nothing.
+
+4. **`BELAY_PG_URL`** points the Postgres half of the test suite at any
+   instance, so contributors no longer have to reproduce the CI setup exactly.
+
+### Deprecations
+
+**Re-using a step name within one attempt now warns; in 3.0 it will raise.**
+
+Step names are the memoization key. Calling `Belay.step(ctx, :fetch, ...)`
+twice in a single attempt returns the *first* call's value for both, and the
+second body never runs — silently, with no error, and with a plausible-looking
+wrong answer. This is the only failure mode in Belay that returns garbage
+rather than failing, and it is almost always a loop that forgot to vary its
+step name.
+
+Belay now logs a warning naming the job, worker, and step, and emits
+`[:belay, :step, :duplicate]`.
+
+*Why not raise today:* code that does this is already getting wrong results,
+but raising immediately would turn a silent bug into a production outage on
+upgrade. One release of warnings first.
+
+*Upgrade:* give each iteration its own name, and bind values you need twice.
+
+```elixir
+# before — both calls return 1, and the second body never runs
+a = Belay.step(ctx, :fetch, fn -> fetch(1) end)
+b = Belay.step(ctx, :fetch, fn -> fetch(2) end)
+
+# after
+a = Belay.step(ctx, "fetch-1", fn -> fetch(1) end)
+b = Belay.step(ctx, "fetch-2", fn -> fetch(2) end)
+```
+
+*Escape hatch:* `duplicate_steps: :warn` keeps the 2.1 behaviour after 3.0.
+Set `duplicate_steps: :raise` now to adopt the 3.0 behaviour early.
+
+Replays are exempt: re-running a recorded attempt legitimately re-requests
+every name, and a later *attempt* re-requesting names is what memoization is
+for. Only a second request within one attempt is reported.
+
+### How to tell whether 3.0 will affect you
+
+Attach to the deprecation event and watch for it in staging and production:
+
+```elixir
+:telemetry.attach("belay-duplicate-steps", [:belay, :step, :duplicate], fn _e, _m, meta, _ ->
+  Logger.error("duplicate step #{meta.step} in #{meta.worker} (job #{meta.job.id})")
+end, nil)
+```
+
+No events over a full release cycle means 3.0 is a no-op for you.
+
 ## 2.0.0 — 2026-08-01
 
 Fixes for everything found by a post-1.0 adversarial review of the whole

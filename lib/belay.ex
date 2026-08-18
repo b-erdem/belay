@@ -424,12 +424,63 @@ defmodule Belay do
   # -- In-job APIs (take the ctx) -----------------------------------------------
 
   @doc """
-  Run and memoize `fun` under a per-job step name, with optional
-  `cost: [usd:, tokens:]`.
+  Run and memoize `fun` under a per-job step name.
 
   A committed result is replayed without re-running `fun`. The body is
   at-least-once until that journal write commits, so external effects should
   be idempotent across a crash-before-journal window.
+
+  ## Options
+
+    * `:cost` — `[usd: float, tokens: integer]`, charged once when the result
+      is journaled (never per retry of the surrounding job).
+    * `:spill` — a 1-arity function called with the result when it exceeds the
+      1 MB journal limit. It should store the value and return a small handle,
+      which is journaled and returned in its place.
+    * `:retry` — retry the body *within* this job attempt, for failures
+      transient enough that re-entering through the job's backoff would be
+      wasteful. See below.
+
+  ## Retrying inside a step
+
+      Belay.step(ctx, :fetch, &pull/0,
+        retry: [max: 3, backoff: {:exp, 2}, on: [Req.TransportError]])
+
+    * `:max` — body invocations, including the first (default `3`)
+    * `:backoff` — `{:exp, base}` (default `{:exp, 2}`), `{:const, seconds}`,
+      or a 1-arity function of the attempt number, returning seconds
+    * `:on` — a list of exception modules, or a 1-arity predicate. Anything
+      else propagates immediately. Defaults to any exception.
+    * `:budget_ms` — total in-step waiting, defaulting to half the instance's
+      `lease_ttl`
+
+  Exhausting `:max` or the budget re-raises, so job-level retry still applies.
+  `Belay.NonRetryableError` is never retried here. `cost:` is charged once,
+  when the result is journaled, however many invocations it took.
+
+  In-step waiting holds a worker slot, which is why it is bounded. For a wait
+  measured in minutes or days, use `Belay.sleep/3` — it parks the job and
+  holds nothing.
+
+  ## Step names are the memoization key
+
+  The name identifies the result, so **the same name must not be used twice in
+  one attempt** — the second call would return the first call's value and its
+  own body would never run. In a loop, give each iteration its own name:
+
+      Belay.step(ctx, "fetch-\#{i}", fn -> ... end)
+
+  Belay logs a warning and emits `[:belay, :step, :duplicate]` when it sees
+  this. Set `duplicate_steps: :raise` on the instance to fail the job instead;
+  that becomes the default in 3.0.
+
+  ## Results too large to journal
+
+  A result over 1 MB raises `Belay.NonRetryableError`, which settles the job on
+  that attempt rather than re-running a step that will overflow again. Pass
+  `:spill` to keep the value instead:
+
+      Belay.step(ctx, :render, fn -> big_pdf() end, spill: &MyApp.Blobs.put/1)
   """
   @spec step(Ctx.t(), String.t() | atom(), (-> term()), keyword()) :: term()
   def step(%Ctx{} = ctx, step_name, fun, opts \\ []) when is_function(fun, 0) do

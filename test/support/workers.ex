@@ -604,3 +604,144 @@ defmodule Belay.Test.EmptyFanOut do
     {:ok, %{"children" => 0}}
   end
 end
+
+defmodule Belay.Test.DuplicateStep do
+  @moduledoc false
+  # Requests the same step name twice in one attempt: the second call's body
+  # must never run, because the first call's value is what both receive.
+  use Belay.Worker, queue: :default, max_attempts: 1
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx) do
+    a =
+      Belay.step(ctx, :dup, fn ->
+        Events.record(:first)
+        1
+      end)
+
+    b =
+      Belay.step(ctx, :dup, fn ->
+        Events.record(:second)
+        2
+      end)
+
+    {:ok, %{"a" => a, "b" => b}}
+  end
+end
+
+defmodule Belay.Test.NonRetryable do
+  @moduledoc false
+  # max_attempts: 5, but a non-retryable raise must settle on attempt 1.
+  use Belay.Worker, queue: :default, max_attempts: 5
+
+  alias Belay.Test.Events
+
+  @impl Belay.Worker
+  def run(_ctx) do
+    Events.record(:ran)
+
+    raise Belay.NonRetryableError, "input can never succeed"
+  end
+
+  @impl Belay.Worker
+  def backoff(_attempt), do: 1
+end
+
+defmodule Belay.Test.OversizedStep do
+  @moduledoc false
+  # The step body is counted: an oversized result is deterministic, so the
+  # job must not spend further attempts re-running it.
+  use Belay.Worker, queue: :default, max_attempts: 5
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx) do
+    value =
+      Belay.step(ctx, :huge, fn ->
+        Events.record(:huge_ran)
+        String.duplicate("x", 1_200_000)
+      end)
+
+    {:ok, byte_size(value)}
+  end
+
+  @impl Belay.Worker
+  def backoff(_attempt), do: 1
+end
+
+defmodule Belay.Test.SpilledStep do
+  @moduledoc false
+  # Same oversized value, but handed a spill hook: the job succeeds and the
+  # journal holds the small reference the hook returned.
+  use Belay.Worker, queue: :default, max_attempts: 1
+
+  alias Belay.{Ctx, Test.Events}
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx) do
+    ref =
+      Belay.step(ctx, :huge, fn -> String.duplicate("x", 1_200_000) end,
+        spill: fn value ->
+          Events.record(:spilled)
+          %{"blob" => "blob-1", "bytes" => byte_size(value)}
+        end
+      )
+
+    {:ok, ref}
+  end
+end
+
+defmodule Belay.Test.StepRetry do
+  @moduledoc false
+  # The step body fails `fail` times before succeeding. In-step retry should
+  # absorb those without the *job* retrying, so job.attempt stays 1.
+  use Belay.Worker, queue: :default, max_attempts: 3
+
+  alias Belay.{Ctx, Test.Events}
+
+  defmodule Transient do
+    defexception message: "transient"
+  end
+
+  @impl Belay.Worker
+  def run(%Ctx{job: %{input: input}} = ctx) do
+    fail = Map.fetch!(input, "fail")
+    on = if input["filtered"], do: [Transient], else: nil
+
+    value =
+      Belay.step(
+        ctx,
+        :flaky,
+        fn ->
+          n = Events.count(:body) + 1
+          Events.record(:body)
+
+          cond do
+            n > fail -> n
+            input["fatal"] -> raise Belay.NonRetryableError, "fatal"
+            input["other"] -> raise RuntimeError, "other"
+            true -> raise Transient
+          end
+        end,
+        retry: [max: 4, backoff: {:const, 0}, on: on]
+      )
+
+    {:ok, value}
+  end
+
+  @impl Belay.Worker
+  def backoff(_attempt), do: 1
+end
+
+defmodule Belay.Test.BadStepRetry do
+  @moduledoc false
+  use Belay.Worker, queue: :default, max_attempts: 1
+
+  alias Belay.Ctx
+
+  @impl Belay.Worker
+  def run(%Ctx{} = ctx), do: {:ok, Belay.step(ctx, :s, fn -> 1 end, retry: :yes)}
+end

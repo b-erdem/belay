@@ -33,11 +33,37 @@ resumes at `:store`.
 - **Returned values are memoized — including `{:error, _}` tuples.** If a
   step should be re-run on retry, raise (or let the failing call raise)
   instead of returning an error value.
-- **Step names are the identity.** Loop iterations need distinct names:
-  `Belay.step(ctx, "iteration-#{n}", ...)`.
+- **Step names are the identity, and Belay enforces it.** Using one name twice
+  in a single attempt returns the first call's value for both, and the second
+  body never runs. Belay logs a warning and emits `[:belay, :step, :duplicate]`;
+  set `duplicate_steps: :raise` to fail the job instead (the default in 3.0).
+  Loop iterations need distinct names: `Belay.step(ctx, "iteration-#{n}", ...)`.
+  Re-using a memoized value is a variable binding, not a second call.
 - **Values must be term-serializable.** No pids, refs, or functions; there's
-  a 1 MB per-value limit to keep the journal honest (store large artifacts
-  elsewhere and memoize the reference).
+  a 1 MB per-value limit to keep the journal honest.
+- **An oversized result is final.** The size is only knowable once the body has
+  run, so overflow raises `Belay.NonRetryableError` and settles the job on that
+  attempt — retrying would re-run the step to produce the same oversized value
+  and burn every remaining attempt. Pass `spill:` to store it instead:
+
+  ```elixir
+  Belay.step(ctx, :render, fn -> big_pdf() end, spill: &MyApp.Blobs.put/1)
+  ```
+
+  The hook receives the value, stores it, and returns a small handle; the
+  handle is what gets journaled and returned.
+- **A transient failure can be retried in place.** Re-entering through the
+  job's own backoff replays every earlier step to arrive back at this one, so
+  for failures that are merely flaky, retry the body instead:
+
+  ```elixir
+  Belay.step(ctx, :fetch, &pull/0,
+    retry: [max: 3, backoff: {:exp, 2}, on: [Req.TransportError]])
+  ```
+
+  Exhausting the retries re-raises, so job-level retry still catches it. The
+  wait is bounded (half of `lease_ttl` by default) because it holds a worker
+  slot — for longer waits use `Belay.sleep/3`, which parks the job instead.
 - **Steps are the cancellation and budget checkpoints.** Cooperative
   cancellation and budget limits take effect at step boundaries — long-running
   step *functions* should be as small as the work allows.
